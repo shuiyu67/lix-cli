@@ -12,6 +12,8 @@ from .config import get_system_config, set_system_config, logger
 from .verbose import vprint
 from .plugin_manager import LiuginManager
 from .process_protection import get_protection, enable_process_protection
+from .workspace import WorkspaceManager
+from .model_registry import parse_context_k, format_context_k
 
 # 可选导入
 try:
@@ -92,12 +94,14 @@ class BaseAICLI:
         from .safety import get_safety
         get_safety().set_cli(self)
 
-        # 创建聊天记录目录
-        self.chat_history_dir = os.path.join(project_dir, "chat_history")
-        if not os.path.exists(self.chat_history_dir):
-            os.makedirs(self.chat_history_dir)
-        # 初始化会话管理器（opencode 式 /resume 持久化）
-        self.init_session_manager()
+        # 会话历史按「工作目录」隔离（对齐 Claude Code：目录是主，历史是附庸）
+        self.project_root = project_dir
+        self.chat_root = os.path.join(project_dir, "chat_history")
+        os.makedirs(self.chat_root, exist_ok=True)
+        self.workspace_manager = WorkspaceManager(os.path.join(self.chat_root, "projects"))
+        self.active_workspace = {}
+        self.chat_history_dir = self.chat_root  # 会被 _bind_workspace 覆盖为工作区库目录
+        self._bind_workspace(os.getcwd(), adopt_legacy=True)
         # Plan 模式状态（只读规划 → 审批 → 执行）
         self.plan_mode = False
         self.current_plan = ""
@@ -317,6 +321,8 @@ class BaseAICLI:
         rest = parts[1].strip() if len(parts) > 1 else ''
         if cmd == 'add':
             self._model_add_interactive(eng)
+        elif cmd == 'test':
+            self._model_test(eng, rest)
         elif cmd in ('rm', 'remove', 'del'):
             if not rest:
                 print(f"{Fore.RED}用法: /model rm <名称>{Style.RESET_ALL}")
@@ -342,7 +348,7 @@ class BaseAICLI:
             caps = "".join(c for c, on in (("图", m.get('image_input')), ("视", m.get('video_input')),
                                            ("音", m.get('audio_input'))) if on) or "文本"
             print(f"  {m.get('name')}{mark}  ({m.get('model')} @ {m.get('base_url') or '无 base_url'})"
-                  f"  [入{m.get('max_input')}/出{m.get('max_output')} {caps}]")
+                  f"  [上下文 {format_context_k(m.get('max_input'))}/出 {m.get('max_output')} {caps}]")
         print(f"{Fore.CYAN}当前: {current} ｜ /model <名称> 切换 ｜ /model add 新增 ｜ "
               f"/model rm <名称> 删除{Style.RESET_ALL}")
 
@@ -356,41 +362,161 @@ class BaseAICLI:
         else:
             print(f"{Fore.RED}未找到模型: {name}（/model 查看可用）{Style.RESET_ALL}")
 
-    def _model_add_interactive(self, eng):
-        print(f"{Fore.CYAN}添加模型（OpenAI 兼容格式；* 为必填）{Style.RESET_ALL}")
+    def _model_test(self, eng, name):
+        """/model test [名称]：对已保存的模型重测连通性（默认当前模型）"""
+        from xcli_core.model_registry import test_model_connection
+        target = name or getattr(eng, "current_model_name", lambda: None)()
         try:
-            name = input(f"{Fore.CYAN}* 名称(用于切换, 如 gpt4o): {Style.RESET_ALL}").strip()
-            if not name:
-                print(f"{Fore.RED}名称不能为空{Style.RESET_ALL}")
+            models, _current = eng.list_registry_models()
+        except Exception:
+            models = []
+        entry = next((m for m in models if m.get("name") == target), None)
+        if entry is None:
+            print(f"{Fore.RED}未找到模型: {target or '(空)'}{Style.RESET_ALL}")
+            return
+        print(f"{Fore.CYAN}测试 {entry['name']} …{Style.RESET_ALL} "
+              f"{entry.get('base_url')} → {entry.get('model')}")
+        for line in self._format_test_result(test_model_connection(entry, timeout=12)):
+            print(line)
+
+    def _model_add_interactive(self, eng):
+        """添加模型 = 主流 harness 四步：① 填参数 ② 测试连接 ③ 确认 ④ 保存"""
+        from xcli_core.model_registry import test_model_connection
+        print(f"{Fore.CYAN}添加模型（OpenAI 兼容格式）· 共 4 步{Style.RESET_ALL}")
+        while True:
+            data = self._model_ask_params(step=1)
+            if data is None:
+                print(f"{Fore.YELLOW}已取消添加{Style.RESET_ALL}")
                 return
-            base_url = input(f"{Fore.CYAN}* base_url(如 https://api.openai.com/v1，"
-                             f"本地 Ollama 填 http://localhost:11434/v1): {Style.RESET_ALL}").strip()
-            api_key = input(f"{Fore.CYAN}  api_key(本地服务可留空): {Style.RESET_ALL}").strip()
-            model = input(f"{Fore.CYAN}* model(如 gpt-4o / deepseek-chat / gemma4:31b): {Style.RESET_ALL}").strip()
+
+            print(f"\n{Fore.CYAN}[2/4] 测试连接…{Style.RESET_ALL} "
+                  f"{data['base_url']}  →  {data['model']}")
+            result = test_model_connection(data, timeout=12)
+            for line in self._format_test_result(result):
+                print(line)
+
+            if not result.get("ok"):
+                try:
+                    choice = input(
+                        f"{Fore.WHITE}  [r] 重填参数  [e] 仍然保存  [n] 放弃  "
+                        f"(默认 r): {Style.RESET_ALL}").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    choice = 'n'
+                if choice in ('e', 'y', 'force'):
+                    pass                      # 落到确认步
+                elif choice in ('n', 'no', 'q'):
+                    print(f"{Fore.YELLOW}已放弃（未保存）{Style.RESET_ALL}")
+                    return
+                else:
+                    print()
+                    continue                  # 回到第 1 步
+
+            # ③ 确认
+            print(f"\n{Fore.CYAN}[3/4] 确认信息{Style.RESET_ALL}")
+            for line in self._format_entry_summary(data):
+                print(line)
+            try:
+                ok = input(f"{Fore.WHITE}  保存并切换到这个模型？[Y/n]: {Style.RESET_ALL}"
+                           ).strip().lower() in ('', 'y', 'yes')
+            except (EOFError, KeyboardInterrupt):
+                ok = False
+            if not ok:
+                print(f"{Fore.YELLOW}已放弃（未保存）{Style.RESET_ALL}")
+                return
+
+            # ④ 保存
+            eng.add_model(data)
+            eng.set_registry_model(data["name"])
+            self.current_model = data["name"]
+            print(f"{Fore.GREEN}[4/4] 已保存并切换到模型: {data['name']}{Style.RESET_ALL}")
+            return
+
+    def _model_ask_params(self, step=1):
+        """第 1 步：收集 OpenAI 兼容参数；取消返回 None"""
+        print(f"\n{Fore.CYAN}[{step}/4] 填写模型参数（* 为必填；输入空名可取消）{Style.RESET_ALL}")
+        try:
+            name = input(f"{Fore.CYAN}* 名称（用于切换，如 gpt4o）: {Style.RESET_ALL}").strip()
+            if not name:
+                return None
+            base_url = input(f"{Fore.CYAN}* base_url（如 https://api.openai.com/v1，"
+                             f"本地 Ollama 填 http://localhost:11434/v1）: {Style.RESET_ALL}").strip()
+            if not base_url:
+                print(f"{Fore.RED}base_url 不能为空{Style.RESET_ALL}")
+                return None
+            api_key = input(f"{Fore.CYAN}  api_key（本地服务可留空）: {Style.RESET_ALL}").strip()
+            model = input(f"{Fore.CYAN}* model（如 gpt-4o / deepseek-chat / gemma4:31b）: "
+                          f"{Style.RESET_ALL}").strip()
             if not model:
                 print(f"{Fore.RED}model 不能为空{Style.RESET_ALL}")
-                return
-            max_input = input(f"{Fore.CYAN}* 最大输入(token, 如 32768): {Style.RESET_ALL}").strip()
-            max_output = input(f"{Fore.CYAN}* 最大输出(token, 如 4096): {Style.RESET_ALL}").strip()
-            if not max_input.isdigit() or not max_output.isdigit():
-                print(f"{Fore.RED}最大输入/最大输出必须是整数{Style.RESET_ALL}")
-                return
+                return None
+            max_input = input(f"{Fore.CYAN}* 上下文（K，如 128 表示 128K）[默认 128]: {Style.RESET_ALL}").strip() or "128"
+            max_output = input(f"{Fore.CYAN}* 最大输出(token) [默认 4096]: {Style.RESET_ALL}").strip() or "4096"
+            max_input_tokens = parse_context_k(max_input)
+            if max_input_tokens is None or not max_output.isdigit():
+                print(f"{Fore.RED}上下文必须是数字（单位 K），最大输出必须是整数{Style.RESET_ALL}")
+                return None
+
             def _yes(q):
                 return input(f"{Fore.CYAN}{q} (y/N): {Style.RESET_ALL}").strip().lower() in ('y', 'yes')
-            image_input = _yes("* 支持图片输入?")
-            video_input = _yes("* 支持视频输入?")
-            audio_input = _yes("* 支持音频输入?")
+            image_input = _yes("支持图片输入?")
+            video_input = _yes("支持视频输入?")
+            audio_input = _yes("支持音频输入?")
+            thinking = _yes("支持思考（推理）?")
+            thinking_levels, thinking_default = [], ""
+            if thinking:
+                raw = input(f"{Fore.CYAN}  思考挡位（常见 minimal/low/medium/high，"
+                            f"多个用逗号分隔）[默认 low,medium,high]: {Style.RESET_ALL}").strip()
+                levels = [x.strip() for x in (raw or "low,medium,high").replace("，", ",").split(",")
+                          if x.strip()]
+                thinking_levels = levels
+                thinking_default = levels[0] if levels else ""
         except (EOFError, KeyboardInterrupt):
-            print(f"{Fore.YELLOW}\n已取消添加{Style.RESET_ALL}")
-            return
-        eng.add_model({
+            return None
+        return {
             "name": name, "base_url": base_url, "api_key": api_key, "model": model,
-            "max_input": int(max_input), "max_output": int(max_output),
+            "max_input": max_input_tokens, "max_output": int(max_output),
             "image_input": image_input, "video_input": video_input, "audio_input": audio_input,
-        })
-        eng.set_registry_model(name)
-        self.current_model = name
-        print(f"{Fore.GREEN}已添加并切换到模型: {name}{Style.RESET_ALL}")
+            "thinking": thinking, "thinking_levels": thinking_levels,
+            "thinking_default": thinking_default,
+        }
+
+    def _format_test_result(self, r):
+        """把 test_model_connection 的结果排成给人看的几行"""
+        lines = []
+        if r.get("ok"):
+            lines.append(f"{Fore.GREEN}  ✓ 连通{Style.RESET_ALL}  "
+                         f"{r.get('latency_ms', 0)} ms  |  chat/completions 200")
+        else:
+            lines.append(f"{Fore.RED}  ✗ 未连通{Style.RESET_ALL}  "
+                         f"{r.get('latency_ms', 0)} ms")
+        if r.get("models_ok"):
+            extra = ""
+            if r.get("model_found") is True:
+                extra = "，包含该模型"
+            elif r.get("model_found") is False:
+                extra = f"{Fore.YELLOW}，但列表里没有 {r.get('model', '')}{Style.RESET_ALL}"
+            lines.append(f"{Fore.CYAN}  · /models 可用{Style.RESET_ALL}  "
+                         f"共 {r.get('model_count', 0)} 个模型{extra}")
+        elif r.get("hint"):
+            lines.append(f"{Fore.YELLOW}  · {r['hint']}{Style.RESET_ALL}")
+        if r.get("error"):
+            lines.append(f"{Fore.RED}  · {r['error']}{Style.RESET_ALL}")
+        return lines
+
+    def _format_entry_summary(self, data):
+        caps = "".join(c for c, on in (("图", data.get("image_input")), ("视", data.get("video_input")),
+                                       ("音", data.get("audio_input"))) if on) or "文本"
+        if data.get("thinking"):
+            lv = data.get("thinking_default") or ""
+            caps += f" ｜ 思考({'/'.join(data.get('thinking_levels') or []) or '开'}"
+            caps += f"，默认 {lv})" if lv else ")"
+        return [
+            f"  名称: {data['name']}",
+            f"  base_url: {data['base_url']}",
+            f"  model: {data['model']}",
+            f"  api_key: {'已填写' if data.get('api_key') else '空'}",
+            f"  限额: 上下文 {format_context_k(data['max_input'])} / 输出 {data['max_output']} token  |  能力: {caps}",
+        ]
 
     # ── Provider 抽象层（opencode 式原生多 Provider）──
     def handle_providers_command(self, args):

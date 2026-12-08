@@ -354,7 +354,7 @@ class DisplayMixin:
                             if image_plugin:
                                 try:
                                     print(f"{Fore.YELLOW}正在分析图片...{Style.RESET_ALL}")
-                                    image_result = image_plugin['handler'](f"analyze {file_path}")
+                                    image_result = image_plugin['handler']({"image_path": file_path})
                                     if image_result:
                                         result_parts.append(f" {image_result}")
                                     else:

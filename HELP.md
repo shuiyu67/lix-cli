@@ -16,28 +16,105 @@ python ai_cli.py
 
 ---
 
-## AI 引擎
+## TUI 快捷键
 
-### 切换引擎
+`/help` 会以卡片形式分「命令 / 输入 / 快捷键 / Vim」四块展示，下表是速查版。
+
+| 按键 | 作用 |
+|------|------|
+| `回车` | 发送（菜单打开时 = 选中当前候选） |
+| `Shift+回车` | 换行 |
+| `Shift+Tab` / `Alt+M` | 切换模式：智能模式 → YOLO模式 → 计划模式 |
+| `Ctrl+T` | 切思考：有挡位则循环换挡，无挡位则开关思考（未勾选思考时无效） |
+| `/` | 打开命令候选菜单，边打边过滤 |
+| `@` | 打开文件候选菜单 |
+| `↑` `↓` | 菜单内选择；输入为空时翻历史 |
+| `Tab` | 补全当前候选 |
+| `Esc` | 关闭菜单 / 取消生成 / 进 Vim 普通模式 |
+| `Ctrl+P` | 命令面板（命令 / 工具 / 模型 / 会话） |
+| `Ctrl+O` | PLAN 模式开关 |
+| `F1` | 侧栏显隐（默认隐藏） |
+| `F2` / `F3` / `F4` | 换模型 / 历史搜索 / 工具折叠 |
+
+> **模式说明**：智能模式按 AI 风险分析决定是否放行工具；YOLO模式等价于无限制档，
+> 所有工具直接执行；计划模式只做只读调研，写操作暂挂待 `/build` 批准。
+
+---
+
+## 模型配置
+
+所有模型统一走 OpenAI 兼容格式，不再是「引擎」概念。一个模型条目包含：
+
+| 参数 | 说明 | 示例 |
+|------|------|------|
+| `name` | 本机显示名，切换时用 | `gpt4o` / `讯飞xop` |
+| `base_url` | OpenAI 兼容根地址（到 `/v1` 为止） | `https://api.openai.com/v1` |
+| `api_key` | 本地服务可留空 | `sk-...` |
+| `model` | 上游真实模型名 | `gpt-4o` / `deepseek-chat` |
+| `max_input` / `max_output` | 上下文与输出上限（token） | `32768` / `4096` |
+| `image_input` | 是否支持图片输入 | 开 / 关 |
+| `video_input` | 是否支持视频输入 | 开 / 关 |
+| `audio_input` | 是否支持音频输入 | 开 / 关 |
+| `thinking` | 是否支持思考（推理） | 开 / 关 |
+| `thinking_levels` | 支持哪些思考挡位 | `low,medium,high` |
+| `thinking_default` | 默认挡位（也是当前生效挡位） | `medium` |
+
+> 思考挡位会以 OpenAI 兼容的 `reasoning_effort` 随请求下发；只在 `thinking` 为开、
+> 且设了默认挡位时才发送，避免给不支持的模型塞未知字段。
+
+### 添加模型（四步）
 
 ```
-/engine switch ollama    # 切换到 Ollama 本地模型
-/engine switch openai    # 切换到 OpenAI 兼容引擎
+/model add
 ```
 
-### 查看可用引擎
+1. **填写参数** —— 名称 → base_url → api_key → model → 最大输入 → 最大输出（后两项回车取默认）
+2. **勾选能力** —— 一张卡片里按编号切换：`1` 图片 / `2` 视频 / `3` 音频 / `4` 思考；
+   开了思考会多一步勾选挡位（回车 = 全部候选）
+3. **测试连接** —— 先 `GET {base_url}/models`，再用 `max_tokens=1` 真发一次 `chat/completions`
+4. **确认保存** —— 测连通过后写盘并切换为当前模型
+
+> 只有 `chat/completions` 真正返回 200 才算连通（防止「`/models` 通但模型名写错」）。
+> 测连失败时可以选 `r` 重填、`e` 仍然保存、`n` 放弃；TUI 里测连失败时直接回车不会误存。
+
+### 其它模型命令
 
 ```
-/engine list
+/model                     # 打开模型选择器（切换 / 添加 / 测连 / 删除）
+/model list                # 纯文本清单（含 图/视/音/思(挡位) 标记）
+/model <名称>              # 直接切换
+/model test [名称]         # 重测连通性（默认当前模型）
+/model rm <名称>           # 删除
+/think [挡位]              # 查看/切换当前模型的思考挡位
 ```
 
-### OpenAI 引擎管理
+### 查看类命令（都是卡片，不是堆文字）
+
+| 命令 | 内容 |
+|------|------|
+| `/about` | 版本 / 模型 / 系统 / 工作目录（两列 key-value） |
+| `/status` | 当前模型、工具数、消息数、模式、工作目录 |
+| `/stats [model\|tools]` | 会话内 token、上下文窗口、工具数 |
+| `/tools` | 已加载工具清单 |
+| `/agents` | 子代理清单 |
+| `/mcp` | MCP 服务器桥接的工具 |
+| `/skills` | 已加载技能 |
+| `/memory [show\|add <文本>\|list]` | 记忆读写 |
+| `/log` | 日志文件位置与大小 |
+
+### 其它
 
 ```
-/engine.openai models    # 列出可用模型
-/engine.openai set gpt-4o  # 切换模型
-/engine.openai info      # 查看配置
+/copy            复制最近一条 AI 回复到剪贴板
+/export [file]   把对话导出成 Markdown（默认写到当前目录）
+/init            生成 LIX.md 项目说明
+!<命令>          直接执行 shell（如 !git status）
 ```
+
+### 设置类命令都会弹出选择器
+
+`/model`、`/plan`、`/vim`、`/sound`、`/diff` 敲下去直接进 TUI 面板：`↑↓` 选择，`回车` 生效，`Esc` 取消。
+带参数的老用法照旧可用：`/vim on`、`/sound off`、`/plan <任务>`、`/diff inline`。
 
 ---
 
@@ -99,7 +176,11 @@ python ai_cli.py
 
 > **自动语法检查**: edit/multi/insert/delete_lines/create/write/append 操作完成后，如果是代码文件（.py/.js/.ts/.json/.yaml/.html/.css/.sh/.sql 等），会自动检查语法并报告结果。AI 也可随时用 `syntax_check` 主动检查。
 
-> **Diff 弹窗**: 每次编辑操作完成后，自动弹出新终端窗口，显示修改前后的完整内容（带行号）和 diff 差异对比。默认开启，用 `diff_popup off` 关闭，`diff_popup on` 重新开启。
+> **Diff 显示**: 每次编辑操作完成后展示修改前后的差异。三种方式：
+> 弹窗（新终端窗口并排看）、**主终端内显示**（把 `+`/`-` 直接画在对话区，SSH 也正常，推荐）、关闭。
+> 首次进入 TUI 会弹出一次三选一配置，之后用 `/diff` 随时修改：
+> `/diff` 打开选择器，或直接 `/diff popup` / `/diff inline` / `/diff off`。
+> 命令行模式下仍可用插件参数 `diff_popup on|off` 控制。
 
 ### Git 操作 (`git_tools`)
 

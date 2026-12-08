@@ -6,39 +6,90 @@ import json
 import os
 from datetime import datetime
 from colorama import Fore, Style
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """任务管理插件 - 类似 iFlow CLI 的 todo 功能"""
 
     def __init__(self):
-        self.usage = """任务管理工具使用方法：
-
-JSON格式示例：
-{"action": "use_tool", "tool": "task_manager", "args": "add 创建登录页面"} - 添加新任务
-{"action": "use_tool", "tool": "task_manager", "args": "list"} - 列出所有任务
-{"action": "use_tool", "tool": "task_manager", "args": "complete 1"} - 完成任务ID为1的任务
-{"action": "use_tool", "tool": "task_manager", "args": "in_progress 2"} - 将任务ID为2标记为进行中
-{"action": "use_tool", "tool": "task_manager", "args": "delete 3"} - 删除任务ID为3的任务
-{"action": "use_tool", "tool": "task_manager", "args": "clear"} - 清除所有已完成的任务
-
-功能说明：
-- add <任务描述> - 添加新任务（自动分配ID）
-- list - 列出所有任务及其状态
-- complete <任务ID> - 标记任务为已完成
-- in_progress <任务ID> - 标记任务为进行中
-- delete <任务ID> - 删除指定任务
-- clear - 清除所有已完成的任务
-
-状态说明：
-- pending: 待处理
-- in_progress: 进行中
-- completed: 已完成
-- failed: 失败"""
-        self.cli = None
+        super().__init__()
+        self.name = "task_manager"
+        self.description = "任务管理工具，支持添加、完成、删除任务"
+        self.tags = ["任务", "todo", "待办", "task", "进度", "管理"]
+        self.usage = """task_manager 用法：
+{"operation": "add", "task": "创建登录页面"}
+{"operation": "list"}
+{"operation": "complete", "task": "1"}
+{"operation": "in_progress", "task": "2"}
+{"operation": "delete", "task": "3"}
+{"operation": "clear"}"""
         self.tasks_file = "tasks.json"
         self.tasks = []
         self._load_tasks()
+
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["add", "list", "complete", "in_progress", "delete", "clear"],
+                    "description": (
+                        "add=添加任务 / list=列出全部 / complete=标记完成 / "
+                        "in_progress=标记进行中 / delete=删除 / clear=清除已完成"
+                    )
+                },
+                "task": {
+                    "type": "string",
+                    "description": "任务内容（add 用）或任务 ID（complete/in_progress/delete 用）"
+                }
+            },
+            "required": ["operation"]
+        }
+
+    _OP_ALIASES = {"done": "complete", "del": "delete", "remove": "delete"}
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            operation = self._OP_ALIASES.get(operation, operation)
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            task = str(kwargs.get("task", "") or "").strip()
+
+            if operation == "add":
+                if not task:
+                    return SkillResult(success=False, error="add 需要 task 参数（任务描述）")
+                return self._wrap(self._add_task(task))
+
+            if operation == "list":
+                return self._wrap(self._list_tasks())
+
+            if operation == "complete":
+                if not task:
+                    return SkillResult(success=False, error="complete 需要 task 参数（任务 ID）")
+                return self._wrap(self._update_task_status(task, "completed"))
+
+            if operation == "in_progress":
+                if not task:
+                    return SkillResult(success=False, error="in_progress 需要 task 参数（任务 ID）")
+                return self._wrap(self._update_task_status(task, "in_progress"))
+
+            if operation == "delete":
+                if not task:
+                    return SkillResult(success=False, error="delete 需要 task 参数（任务 ID）")
+                return self._wrap(self._delete_task(task))
+
+            if operation == "clear":
+                return self._wrap(self._clear_completed())
+
+            return SkillResult(success=False, error=f"不支持的操作 '{operation}'")
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"任务管理错误: {e}")
 
     def set_cli(self, cli):
         """设置CLI实例引用"""
@@ -48,16 +99,7 @@ JSON格式示例：
         self.cli.register_liugin_command('todo', self.command_handler)
 
     def command_handler(self, args):
-        """处理 /task 或 /todo 命令"""
-        return self.handle(args)
-
-    def get_tool_info(self):
-        return {
-            "name": "task_manager",
-            "description": "任务管理工具，提供任务追踪和进度管理功能，支持添加、完成、删除任务",
-            "keywords": ["任务", "task", "todo", "管理", "进度", "追踪", "list", "complete"],
-            "usage": self.usage
-        }
+        return self._cmd(args, ["operation", "task"])
 
     def _load_tasks(self):
         """从文件加载任务"""
@@ -76,83 +118,6 @@ JSON格式示例：
         except Exception as e:
             return f"保存任务失败: {e}"
         return None
-
-    def get_mcp_definition(self):
-        return {
-            "name": "task_manager",
-            "description": "任务管理工具，支持添加、完成、删除任务",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["add", "done", "delete", "list", "clear"],
-                        "description": "操作类型"
-                    },
-                    "task": {
-                        "type": "string",
-                        "description": "任务内容（add/done/delete 时使用）"
-                    }
-                },
-                "required": ["operation"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        task = arguments.get("task", "")
-        return f"{op} {task}".strip()
-
-    def handle(self, args):
-        """处理任务管理请求"""
-        try:
-            parts = args.strip().split()
-            if not parts:
-                return self._list_tasks()
-
-            operation = parts[0].lower()
-
-            if operation == "add":
-                # 添加任务
-                if len(parts) < 2:
-                    return "错误：请提供任务描述。格式: add <任务描述>"
-                task_desc = " ".join(parts[1:])
-                return self._add_task(task_desc)
-
-            elif operation == "list":
-                # 列出任务
-                return self._list_tasks()
-
-            elif operation == "complete":
-                # 完成任务
-                if len(parts) < 2:
-                    return "错误：请提供任务ID。格式: complete <任务ID>"
-                task_id = parts[1]
-                return self._update_task_status(task_id, "completed")
-
-            elif operation == "in_progress":
-                # 标记为进行中
-                if len(parts) < 2:
-                    return "错误：请提供任务ID。格式: in_progress <任务ID>"
-                task_id = parts[1]
-                return self._update_task_status(task_id, "in_progress")
-
-            elif operation == "delete":
-                # 删除任务
-                if len(parts) < 2:
-                    return "错误：请提供任务ID。格式: delete <任务ID>"
-                task_id = parts[1]
-                return self._delete_task(task_id)
-
-            elif operation == "clear":
-                # 清除已完成任务
-                return self._clear_completed()
-
-            else:
-                return f"错误：不支持的操作 '{operation}'。支持的操作有: add, list, complete, in_progress, delete, clear"
-
-        except Exception as e:
-            return f"任务管理操作错误: {str(e)}"
 
     def _add_task(self, description):
         """添加新任务"""

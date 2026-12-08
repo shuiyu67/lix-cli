@@ -82,7 +82,7 @@ class TestPluginLoading:
         cls = getattr(mod, "Plugin", None) or getattr(mod, "Liugin", None)
         inst = cls()
 
-        assert hasattr(inst, "handle"), f"{plugin_name}: 缺少 handle 方法"
+        assert hasattr(inst, "execute"), f"{plugin_name}: 缺少 execute 方法"
         assert hasattr(inst, "get_tool_info"), f"{plugin_name}: 缺少 get_tool_info 方法"
         assert hasattr(inst, "set_cli"), f"{plugin_name}: 缺少 set_cli 方法"
 
@@ -121,47 +121,53 @@ class TestCodeEditor:
         return str(f)
 
     def test_read_range(self, editor, tmp_file):
-        result = editor.handle(f"read_range {tmp_file} 1 2")
+        result = editor.execute(operation="read_range", path=tmp_file, content="1 2")
         assert "hello" in as_text(result)
         assert "1 |" in as_text(result)
 
     def test_edit(self, editor, tmp_file):
-        result = editor.handle(f"edit {tmp_file} print('hello') <<<>>> print('hi')")
+        result = editor.execute(
+            operation="edit", path=tmp_file,
+            content="print('hello') <<<>>> print('hi')",
+        )
         assert "已编辑" in as_text(result)
         content = open(tmp_file).read()
         assert "print('hi')" in content
 
     def test_edit_not_found(self, editor, tmp_file):
-        result = editor.handle(f"edit {tmp_file} nonexistent_code <<<>>> new_code")
+        result = editor.execute(
+            operation="edit", path=tmp_file,
+            content="nonexistent_code <<<>>> new_code",
+        )
         assert is_error(result)
 
     def test_create(self, editor, tmp_path):
         new_file = str(tmp_path / "new.py")
-        result = editor.handle(f"create {new_file} import os")
+        result = editor.execute(operation="create", path=new_file, content="import os")
         assert "已创建" in as_text(result)
         assert os.path.exists(new_file)
 
     def test_diff_text(self, editor):
-        result = editor.handle("diff_text old <<<>>> new")
+        result = editor.execute(operation="diff_text", path="old", content="new")
         assert "变更预览" in as_text(result)
 
     def test_ast_info(self, editor, tmp_file):
-        result = editor.handle(f"ast_info {tmp_file}")
+        result = editor.execute(operation="ast_info", path=tmp_file)
         assert "def hello" in as_text(result)
         assert "def world" in as_text(result)
 
     def test_stats(self, editor, tmp_path):
-        result = editor.handle(f"stats {tmp_path}")
+        result = editor.execute(operation="stats", path=str(tmp_path))
         assert "代码统计" in as_text(result)
         assert "文件" in as_text(result)
 
     def test_structure(self, editor, tmp_path):
-        result = editor.handle(f"structure {tmp_path} 1")
+        result = editor.execute(operation="structure", path=str(tmp_path), content="1")
         assert "" in as_text(result)
 
     def test_find(self, editor, tmp_path):
         (tmp_path / "a.py").write_text("x = 1\ny = 2\n")
-        result = editor.handle(f"find {tmp_path} x *.py")
+        result = editor.execute(operation="find", path=str(tmp_path), content="x *.py")
         assert "x = 1" in as_text(result)
 
 
@@ -174,16 +180,15 @@ class TestGitTools:
         return plugin_class(mod)()
 
     def test_status(self, git):
-        result = git.handle("status")
+        result = git.execute(operation="status")
         assert "Git" in as_text(result) or "干净" in as_text(result) or "分支" in as_text(result)
 
     def test_log(self, git):
-        result = git.handle("log --oneline 3")
-        assert isinstance(result, str)
+        result = as_text(git.execute(operation="log", args="--oneline 3"))
         assert len(result) > 0
 
     def test_branch(self, git):
-        result = git.handle("branch")
+        result = git.execute(operation="branch")
         assert "master" in as_text(result) or "main" in as_text(result)
 
 
@@ -196,23 +201,23 @@ class TestCmdExecutor:
         return plugin_class(mod)()
 
     def test_echo(self, cmd):
-        result = cmd.handle("run echo test_ok")
+        result = cmd.execute(command="echo test_ok")
         assert "test_ok" in as_text(result)
 
     def test_python_version(self, cmd):
-        result = cmd.handle("run python3 --version")
+        result = cmd.execute(command="python --version")
         assert "Python" in as_text(result)
 
     def test_blocked_command(self, cmd):
-        result = cmd.handle("run rm -rf /")
+        result = cmd.execute(command="rm -rf /")
         assert "拦截" in as_text(result)
 
     def test_timeout(self, cmd):
-        result = cmd.handle("run echo fast --timeout 5")
+        result = cmd.execute(command="echo fast", timeout=5)
         assert "fast" in as_text(result)
 
     def test_empty_command(self, cmd):
-        result = cmd.handle("run")
+        result = cmd.execute()
         assert is_error(result)
 
 
@@ -226,47 +231,47 @@ class TestFileManager:
 
     def test_list(self, fm, tmp_path):
         (tmp_path / "a.txt").write_text("hi")
-        result = fm.handle(f"list {tmp_path}")
+        result = fm.execute(operation="list", path=str(tmp_path))
         assert "a.txt" in as_text(result)
 
     def test_read(self, fm, tmp_path):
         f = tmp_path / "test.txt"
         f.write_text("hello world")
-        result = fm.handle(f"read {f}")
+        result = fm.execute(operation="read", path=str(f))
         assert "hello world" in as_text(result)
 
     def test_write_and_read(self, fm, tmp_path):
         f = tmp_path / "new.txt"
-        result = fm.handle(f"write {f} -c test_content")
+        result = fm.execute(operation="write", path=str(f), content="test_content")
         assert "已写入" in as_text(result)
-        result = fm.handle(f"read {f}")
+        result = fm.execute(operation="read", path=str(f))
         assert "test_content" in as_text(result)
 
     def test_copy(self, fm, tmp_path):
         src = tmp_path / "src.txt"
         src.write_text("data")
         dst = tmp_path / "dst.txt"
-        result = fm.handle(f"copy {src} {dst}")
+        result = fm.execute(operation="copy", path=str(src), destination=str(dst))
         assert "已复制" in as_text(result)
         assert dst.exists()
 
     def test_delete(self, fm, tmp_path):
         f = tmp_path / "del.txt"
         f.write_text("bye")
-        result = fm.handle(f"delete {f}")
+        result = fm.execute(operation="delete", path=str(f))
         assert "已删除" in as_text(result)
         assert not f.exists()
 
     def test_mkdir(self, fm, tmp_path):
         d = tmp_path / "newdir"
-        result = fm.handle(f"mkdir {d}")
+        result = fm.execute(operation="mkdir", path=str(d))
         assert "已创建" in as_text(result)
         assert d.is_dir()
 
     def test_info(self, fm, tmp_path):
         f = tmp_path / "info.txt"
         f.write_text("x")
-        result = fm.handle(f"info {f}")
+        result = fm.execute(operation="info", path=str(f))
         assert "路径" in as_text(result)
         assert "大小" in as_text(result)
 
@@ -281,25 +286,25 @@ class TestAutoEngineer:
 
     def test_metrics(self, eng, tmp_path):
         (tmp_path / "a.py").write_text("x = 1\n# comment\n\ny = 2\n")
-        result = eng.handle(f"metrics {tmp_path}")
+        result = eng.execute(operation="metrics", target=str(tmp_path))
         assert "代码指标" in as_text(result)
         assert "文件" in as_text(result)
 
     def test_security_clean(self, eng, tmp_path):
         (tmp_path / "safe.py").write_text("x = 1\nprint(x)\n")
-        result = eng.handle(f"security {tmp_path}")
+        result = eng.execute(operation="security", target=str(tmp_path))
         assert "没有发现" in as_text(result) or "风险" in as_text(result)
 
     def test_security_risk(self, eng, tmp_path):
         (tmp_path / "risk.py").write_text('password = "secret123"\neval("1+1")\n')
-        result = eng.handle(f"security {tmp_path}")
+        result = eng.execute(operation="security", target=str(tmp_path))
         assert "风险" in as_text(result)
 
     def test_complexity(self, eng, tmp_path):
         code = "def f():\n    if True:\n        if True:\n            if True:\n                pass\n"
         (tmp_path / "complex.py").write_text(code)
-        result = eng.handle(f"complexity {tmp_path}")
-        assert isinstance(result, str)
+        result = as_text(eng.execute(operation="complexity", target=str(tmp_path)))
+        assert len(result) > 0
 
 
 class TestTaskManager:
@@ -314,34 +319,34 @@ class TestTaskManager:
         return inst
 
     def test_add(self, tm):
-        result = tm.handle("add 测试任务")
+        result = tm.execute(operation="add", task="测试任务")
         assert "已添加" in as_text(result)
 
     def test_list_empty(self, tm):
-        result = tm.handle("list")
+        result = tm.execute(operation="list")
         assert "没有任务" in as_text(result)
 
     def test_add_and_list(self, tm):
-        tm.handle("add 任务A")
-        tm.handle("add 任务B")
-        result = tm.handle("list")
+        tm.execute(operation="add", task="任务A")
+        tm.execute(operation="add", task="任务B")
+        result = tm.execute(operation="list")
         assert "任务A" in as_text(result)
         assert "任务B" in as_text(result)
 
     def test_complete(self, tm):
-        tm.handle("add 任务X")
-        result = tm.handle("complete 1")
+        tm.execute(operation="add", task="任务X")
+        result = tm.execute(operation="complete", task="1")
         assert "已更新" in as_text(result)
 
     def test_delete(self, tm):
-        tm.handle("add 任务Y")
-        result = tm.handle("delete 1")
+        tm.execute(operation="add", task="任务Y")
+        result = tm.execute(operation="delete", task="1")
         assert "已删除" in as_text(result)
 
     def test_clear(self, tm):
-        tm.handle("add A")
-        tm.handle("complete 1")
-        result = tm.handle("clear")
+        tm.execute(operation="add", task="A")
+        tm.execute(operation="complete", task="1")
+        result = tm.execute(operation="clear")
         assert "已清除" in as_text(result)
 
 
@@ -538,49 +543,49 @@ class TestSubAgent:
         return plugin_class(mod)()
 
     def test_list_empty(self, sa):
-        result = sa.handle("list")
+        result = sa.execute(operation="list")
         assert "没有" in as_text(result)
 
     def test_stats_empty(self, sa):
-        result = sa.handle("stats")
+        result = sa.execute(operation="stats")
         assert "总数: 0" in as_text(result)
 
     def test_spawn(self, sa):
-        result = sa.handle("spawn tester 测试任务")
+        result = sa.execute(operation="spawn", name="tester", task="测试任务")
         assert "已创建" in as_text(result)
         assert "agent_tester" in as_text(result)
 
     def test_spawn_and_list(self, sa):
-        sa.handle("spawn a 任务A")
-        sa.handle("spawn b 任务B")
+        sa.execute(operation="spawn", name="a", task="任务A")
+        sa.execute(operation="spawn", name="b", task="任务B")
         import time; time.sleep(0.1)
-        result = sa.handle("list")
+        result = sa.execute(operation="list")
         assert "agent_a" in as_text(result)
         assert "agent_b" in as_text(result)
 
     def test_status(self, sa):
-        sa.handle("spawn x 某任务")
+        sa.execute(operation="spawn", name="x", task="某任务")
         import time; time.sleep(0.1)
         # 获取 agent ID
         agent_id = list(sa.agents.keys())[0]
-        result = sa.handle(f"status {agent_id}")
+        result = sa.execute(operation="status", agent_id=agent_id)
         assert "名称" in as_text(result)
 
     def test_kill(self, sa):
-        sa.handle("spawn y 要终止的任务")
+        sa.execute(operation="spawn", name="y", task="要终止的任务")
         import time; time.sleep(0.1)
         agent_id = list(sa.agents.keys())[0]
-        result = sa.handle(f"kill {agent_id}")
+        result = sa.execute(operation="kill", agent_id=agent_id)
         assert "已终止" in as_text(result)
 
     def test_clean(self, sa):
-        sa.handle("spawn z 清理测试")
+        sa.execute(operation="spawn", name="z", task="清理测试")
         import time; time.sleep(0.1)
-        result = sa.handle("clean")
+        result = sa.execute(operation="clean")
         assert "已清理" in as_text(result)
 
     def test_invalid_agent(self, sa):
-        result = sa.handle("status nonexistent")
+        result = sa.execute(operation="status", agent_id="nonexistent")
         assert "未找到" in as_text(result)
 
 

@@ -8,12 +8,17 @@ import re
 import json
 import subprocess
 from typing import Tuple, List
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """工程化工具 - lint/format/test/build + 代码分析"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "auto_engineer"
+        self.description = "工程化与分析工具 - lint/format/test/build + 圈复杂度/重复代码/安全检查"
+        self.tags = ["工程化", "lint", "format", "test", "build", "复杂度", "重复", "安全", "metrics"]
         self.usage = """工程化与分析工具
 
 质量检查:
@@ -36,39 +41,74 @@ class Liugin:
 """
         self.cli = None
 
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["lint", "format", "test", "build", "deps", "deps-check",
+                             "pre-commit", "complexity", "duplicates", "security",
+                             "metrics", "suggest", "info", "init"],
+                    "description": (
+                        "lint=代码检查 / format=格式化 / test=跑测试 / build=构建 / "
+                        "deps=过时依赖 / deps-check=安全漏洞 / pre-commit=钩子检查 / "
+                        "complexity=圈复杂度 / duplicates=重复代码 / security=安全检查 / "
+                        "metrics=度量 / suggest=改进建议 / info=项目信息 / init=初始化"
+                    )
+                },
+                "target": {
+                    "type": "string",
+                    "description": "目标目录或文件，默认当前目录"
+                },
+                "options": {
+                    "type": "string",
+                    "description": "额外参数，如文件模式 *.py、测试参数"
+                }
+            },
+            "required": ["operation"]
+        }
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            target = str(kwargs.get("target", "") or ".") or "."
+            options = str(kwargs.get("options", "") or "")
+
+            handlers = {
+                "lint": self._lint,
+                "format": self._format,
+                "test": self._test,
+                "build": self._build,
+                "deps": self._deps,
+                "deps-check": self._deps_check,
+                "pre-commit": self._pre_commit,
+                "complexity": self._complexity,
+                "duplicates": self._duplicates,
+                "security": self._security,
+                "metrics": self._metrics,
+                "suggest": self._suggest,
+                "info": self._info,
+                "init": self._init_project,
+            }
+
+            handler = handlers.get(operation)
+            if not handler:
+                return SkillResult(
+                    success=False,
+                    error=f"不支持的操作 '{operation}'。支持: {', '.join(handlers.keys())}"
+                )
+            return self._wrap(handler(target, options))
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"执行错误: {e}")
+
     def set_cli(self, cli):
         self.cli = cli
-
-    def get_tool_info(self):
-        return {
-            "name": "auto_engineer",
-            "description": "工程化工具 - lint/format/test/build + 代码复杂度/安全/质量分析",
-            "keywords": ["lint", "format", "test", "build", "代码质量", "格式化", "测试",
-                         "复杂度", "安全", "分析", "依赖", "项目"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "auto_engineer",
-            "description": "工程化与分析工具",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {"type": "string"},
-                    "target": {"type": "string"},
-                    "options": {"type": "string"}
-                },
-                "required": ["operation"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        target = arguments.get("target", "")
-        return f"{op} {target}".strip()
-
-    # ── 工具方法 ──
 
     def _run(self, cmd: str, cwd: str = None, timeout: int = 60) -> Tuple[bool, str]:
         try:
@@ -105,44 +145,6 @@ class Liugin:
         return files
 
     # ── 路由 ──
-
-    def handle(self, args: str) -> str:
-        parts = args.strip().split(maxsplit=2)
-        if not parts:
-            return self.usage
-
-        op = parts[0].lower()
-        target = parts[1] if len(parts) > 1 else "."
-        options = parts[2] if len(parts) > 2 else ""
-
-        handlers = {
-            "lint": self._lint,
-            "format": self._format,
-            "test": self._test,
-            "build": self._build,
-            "deps": self._deps,
-            "deps-check": self._deps_check,
-            "pre-commit": self._pre_commit,
-            "complexity": self._complexity,
-            "duplicates": self._duplicates,
-            "security": self._security,
-            "metrics": self._metrics,
-            "suggest": self._suggest,
-            "info": self._info,
-            "init": self._init_project,
-        }
-
-        handler = handlers.get(op)
-        if not handler:
-            return f"错误：不支持的操作 '{op}'"
-        try:
-            return handler(target, options)
-        except Exception as e:
-            return f"执行错误: {e}"
-
-    # ══════════════════════════════════════
-    #  质量检查
-    # ══════════════════════════════════════
 
     def _lint(self, target: str, options: str) -> str:
         tool = self._find_tool("ruff", "flake8")

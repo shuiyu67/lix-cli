@@ -9,12 +9,17 @@ import hashlib
 import time
 from datetime import datetime
 from typing import List, Optional
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """书签管理器 - 开发资源和链接管理"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "bookmark_manager"
+        self.description = "bookmark_manager 工具"
+        self.tags = ["bookmark_manager"]
         self.usage = """书签管理器
 
 操作:
@@ -47,22 +52,9 @@ class Liugin:
         self.bookmarks = []
         self._load_bookmarks()
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "bookmark_manager",
-            "description": "书签管理器 - 管理开发相关链接和资源，支持分类、标签、搜索",
-            "keywords": ["书签", "链接", "收藏", "bookmark", "网址", "资源", "网站", "URL"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "bookmark_manager",
-            "description": "书签管理器，支持添加、搜索、获取、删除书签",
-            "inputSchema": {
                 "type": "object",
                 "properties": {
                     "operation": {
@@ -83,12 +75,44 @@ class Liugin:
                 },
                 "required": ["operation"]
             }
+
+    def _rules(self):
+        return {
+            "add": [("url", None), ("name", '-n'), ("category", '-c'), ("tags", '-t'), ("description", '-d')],
+            "list": [("category", '-c'), ("tags", '-t')],
+            "open": [("name", None)],
+            "search": [("keyword", None)],
+            "delete": [("name", None)],
+            "edit": [("name", None), ("url", None), ("category", '-c'), ("tags", '-t'), ("description", '-d')],
+            "categories": [],
+            "tags": [],
+            "export": [("file", None)],
+            "import": [("file", None)],
+            "stats": [],
+            "recent": [("count", '-n')],
+            "check": [("url", None)],
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        name = arguments.get("name", "")
-        return f"{op} {name}".strip()
+    def _handlers(self):
+        return {
+            "add": self._op_add,
+            "list": self._op_list,
+            "open": self._op_open,
+            "search": self._op_search,
+            "delete": self._op_delete,
+            "edit": self._op_edit,
+            "categories": self._op_categories,
+            "tags": self._op_tags,
+            "export": self._op_export,
+            "import": self._op_import,
+            "stats": self._op_stats,
+            "recent": self._op_recent,
+            "check": self._op_check,
+            "favicon": self._op_favicon,
+        }
+
+    def set_cli(self, cli):
+        self.cli = cli
 
     def _load_bookmarks(self):
         try:
@@ -108,38 +132,6 @@ class Liugin:
 
     def _gen_id(self, url: str) -> str:
         return hashlib.md5(f"{url}{time.time()}".encode()).hexdigest()[:8]
-
-    def handle(self, args: str) -> str:
-        try:
-            parts = self._parse_args(args)
-            if not parts:
-                return self._op_list([])
-
-            operation = parts[0].lower()
-            handlers = {
-                "add": self._op_add,
-                "list": self._op_list,
-                "open": self._op_open,
-                "search": self._op_search,
-                "delete": self._op_delete,
-                "edit": self._op_edit,
-                "categories": self._op_categories,
-                "tags": self._op_tags,
-                "export": self._op_export,
-                "import": self._op_import,
-                "stats": self._op_stats,
-                "recent": self._op_recent,
-                "check": self._op_check,
-                "favicon": self._op_favicon,
-            }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
-
-        except Exception as e:
-            return f"书签管理错误: {str(e)}"
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

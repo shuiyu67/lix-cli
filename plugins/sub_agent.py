@@ -7,6 +7,7 @@ import uuid
 import threading
 from datetime import datetime
 from typing import Dict, Optional
+from skills.base import LiuginSkill, SkillResult
 
 
 class SubAgent:
@@ -40,103 +41,85 @@ class SubAgent:
         }
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """子 Agent 系统 - 创建、管理、协作"""
 
     def __init__(self):
-        self.usage = """子 Agent 系统 - 多 Agent 协作
-
-管理:
-  spawn <名称> <任务描述>        - 创建子 Agent 并分配任务
-  spawn <名称> <任务> --system <提示词> - 创建并指定系统提示词
-  list                           - 列出所有子 Agent
-  status <ID>                    - 查看子 Agent 状态
-  result <ID>                    - 获取子 Agent 执行结果
-  send <ID> <消息>               - 向子 Agent 发送消息
-  kill <ID>                      - 终止子 Agent
-  clean                          - 清理已完成的 Agent
-  stats                          - 统计信息
-
-消息格式 (AI 调用):
-  {"action": "use_tool", "tool": "sub_agent", "args": "spawn coder 请帮我重构 main.py"}
-  {"action": "use_tool", "tool": "sub_agent", "args": "result agent_xxx"}
-  {"action": "use_tool", "tool": "sub_agent", "args": "send agent_xxx 用户要求加上类型提示"}
-
-说明:
-  - 子 Agent 独立运行，有自己的对话历史
-  - 子 Agent 可以使用 code_editor、git_tools 等工具
-  - 主 AI 可以同时管理多个子 Agent
-  - 子 Agent 完成后通过 result 获取结果
-"""
-        self.cli = None
+        super().__init__()
+        self.name = "sub_agent"
+        self.description = "子 Agent 多任务协作系统 - 创建子 Agent、下达任务、获取结果"
+        self.tags = ["子agent", "subagent", "并行", "协作", "多智能体", "agent"]
+        self.usage = """sub_agent 用法：
+{"operation": "spawn", "name": "coder", "task": "重构 main.py"}
+{"operation": "list"}
+{"operation": "status", "agent_id": "agent_xxx"}
+{"operation": "result", "agent_id": "agent_xxx"}
+{"operation": "send", "agent_id": "agent_xxx", "message": "加上类型提示"}
+{"operation": "kill", "agent_id": "agent_xxx"}
+{"operation": "clean"}
+{"operation": "stats"}"""
         self.agents: Dict[str, SubAgent] = {}
         self._lock = threading.Lock()
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "sub_agent",
-            "description": "子 Agent 系统 - 创建子 Agent 执行独立任务，支持并行多任务、结果回收、消息传递",
-            "keywords": ["agent", "子agent", "并行", "任务", "协程", "多agent", "spawn", "sub"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "sub_agent",
-            "description": "子 Agent 多任务协作系统",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {"type": "string", "description": "操作: spawn/list/status/result/send/kill/clean/stats"},
-                    "name": {"type": "string", "description": "Agent 名称"},
-                    "task": {"type": "string", "description": "任务描述"},
-                    "agent_id": {"type": "string", "description": "Agent ID"},
-                    "message": {"type": "string", "description": "发送的消息"}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["spawn", "list", "status", "result", "send", "kill", "clean", "stats"],
+                    "description": "spawn=创建 / list=列出 / status=状态 / result=结果 / send=发消息 / kill=终止 / clean=清理 / stats=统计"
                 },
-                "required": ["operation"]
-            }
+                "name": {"type": "string", "description": "Agent 名称（spawn 用）"},
+                "task": {"type": "string", "description": "任务描述（spawn 用）"},
+                "agent_id": {"type": "string", "description": "Agent ID（status/result/send/kill 用）"},
+                "message": {"type": "string", "description": "发送的消息（send 用）"}
+            },
+            "required": ["operation"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        name = arguments.get("name", "")
-        task = arguments.get("task", "")
-        return f"{op} {name} {task}".strip()
-
-    # ── 路由 ──
-
-    def handle(self, args: str) -> str:
+    def execute(self, **kwargs) -> SkillResult:
         try:
-            parts = args.strip().split(maxsplit=1)
-            if not parts:
-                return "错误：请提供操作类型"
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
 
-            op = parts[0].lower()
-            rest = parts[1] if len(parts) > 1 else ""
+            name = str(kwargs.get("name", "") or "").strip()
+            task = str(kwargs.get("task", "") or "").strip()
+            agent_id = str(kwargs.get("agent_id", "") or "").strip()
+            message = str(kwargs.get("message", "") or "").strip()
 
-            handlers = {
-                "spawn": self._spawn,
-                "list": self._list,
-                "status": self._status,
-                "result": self._result,
-                "send": self._send,
-                "kill": self._kill,
-                "clean": self._clean,
-                "stats": self._stats,
-            }
+            if operation == "spawn":
+                if not name or not task:
+                    return SkillResult(success=False, error="spawn 需要 name 和 task 参数")
+                return self._wrap(self._spawn(f"{name} {task}".strip()))
 
-            handler = handlers.get(op)
-            if not handler:
-                return f"错误：不支持的操作 '{op}'"
-            return handler(rest)
+            if operation == "send":
+                if not agent_id or not message:
+                    return SkillResult(success=False, error="send 需要 agent_id 和 message 参数")
+                return self._wrap(self._send(f"{agent_id} {message}".strip()))
+
+            if operation in ("status", "result", "kill"):
+                if not agent_id:
+                    return SkillResult(success=False, error=f"{operation} 需要 agent_id 参数")
+                fn = {"status": self._status, "result": self._result, "kill": self._kill}[operation]
+                return self._wrap(fn(agent_id))
+
+            if operation == "list":
+                return self._wrap(self._list(""))
+            if operation == "clean":
+                return self._wrap(self._clean(""))
+            if operation == "stats":
+                return self._wrap(self._stats(""))
+
+            return SkillResult(success=False, error=f"不支持的操作 '{operation}'")
 
         except Exception as e:
-            return f"子 Agent 错误: {str(e)}"
+            return SkillResult(success=False, error=f"子 Agent 错误: {e}")
 
-    # ── 操作 ──
+    def set_cli(self, cli):
+        self.cli = cli
 
     def _spawn(self, args: str) -> str:
         """创建子 Agent"""

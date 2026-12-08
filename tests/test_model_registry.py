@@ -133,6 +133,10 @@ def _make_fake_cli(eng):
     cls._model_list = cli_base.BaseAICLI._model_list
     cls._model_switch = cli_base.BaseAICLI._model_switch
     cls._model_add_interactive = cli_base.BaseAICLI._model_add_interactive
+    cls._model_ask_params = cli_base.BaseAICLI._model_ask_params
+    cls._format_test_result = cli_base.BaseAICLI._format_test_result
+    cls._format_entry_summary = cli_base.BaseAICLI._format_entry_summary
+    cls._model_test = cli_base.BaseAICLI._model_test
     return cls()
 
 
@@ -169,11 +173,22 @@ def test_cli_model_switch_missing(tmp_config, monkeypatch):
 
 
 def test_cli_model_add_interactive(tmp_config, monkeypatch):
+    """四步流程：填参数 → 测连（此处 stub 成成功）→ 确认 y → 保存并切换"""
     eng = oe_mod.ModelConnection()
     cli = _make_fake_cli(eng)
     cli.current_engine = eng
     cli.current_model = None
-    answers = iter(["mygpt", "https://x/v1", "sk-1", "gpt-x", "32768", "4096", "n", "n", "n"])
+
+    # 不真的联网：测连直接返回成功
+    import xcli_core.model_registry as mr
+    monkeypatch.setattr(mr, "test_model_connection",
+                        lambda entry, timeout=12: {"ok": True, "latency_ms": 5,
+                                                   "models_ok": True, "chat_ok": True,
+                                                   "model_count": 1, "model_found": True,
+                                                   "error": "", "hint": ""})
+
+    answers = iter(["mygpt", "https://x/v1", "sk-1", "gpt-x", "32768", "4096",
+                    "n", "n", "n", "n", "y"])
     monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
     captured = {}
     monkeypatch.setattr("builtins.print", lambda *a, **k: captured.setdefault("out", []).append(a))
@@ -181,3 +196,35 @@ def test_cli_model_add_interactive(tmp_config, monkeypatch):
     models, current = eng.list_registry_models()
     assert any(m["name"] == "mygpt" for m in models)
     assert cli.current_model == "mygpt"
+    # 必须先把连接测过再保存
+    assert any("测试连接" in str(x) for x in captured["out"])
+    assert any("连通" in str(x) for x in captured["out"])
+
+
+def test_cli_model_add_aborts_when_test_fails(tmp_config, monkeypatch):
+    """测连失败且用户选择放弃时，不应写入注册表"""
+    eng = oe_mod.ModelConnection()
+    cli = _make_fake_cli(eng)
+    cli.current_engine = eng
+    cli.current_model = None
+
+    import xcli_core.model_registry as mr
+    monkeypatch.setattr(mr, "test_model_connection",
+                        lambda entry, timeout=12: {"ok": False, "latency_ms": 3,
+                                                   "models_ok": False, "chat_ok": False,
+                                                   "model_count": 0, "model_found": None,
+                                                   "error": "chat/completions HTTP 404",
+                                                   "hint": "/models 不可达"})
+
+    # 9 个参数答案 + 能力 4 问 + 失败后选 n
+    answers = iter(["bad", "https://x/v1", "k", "nope", "1024", "256",
+                    "n", "n", "n", "n", "n"])
+    monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
+    captured = {}
+    monkeypatch.setattr("builtins.print", lambda *a, **k: captured.setdefault("out", []).append(a))
+    cli.handle_model_command("add")
+
+    models, _ = eng.list_registry_models()
+    assert not any(m["name"] == "bad" for m in models), "测连失败并放弃时不应保存"
+    assert cli.current_model is None
+    assert any("未连通" in str(x) for x in captured["out"])

@@ -143,11 +143,14 @@ class AIEngineBridge:
                     if json_data.get('action') == 'use_tool':
                         tool_name = json_data.get('tool', '')
                         tool_args = json_data.get('args', '')
-                        results.append({"type": "tool_call", "name": tool_name, "args": tool_args[:200]})
+                        tool_arguments = json_data.get('arguments')
+                        if not isinstance(tool_arguments, dict):
+                            tool_arguments = {}
+                        results.append({"type": "tool_call", "name": tool_name, "args": str(tool_args)[:200]})
 
-                        # 执行工具
+                        # 执行工具（结构化参数直通）
                         try:
-                            tool_result = self.cli._execute_tool_by_name(tool_name, tool_args)
+                            tool_result = self.cli._execute_tool_by_name(tool_name, tool_arguments)
                         except Exception as e:
                             tool_result = f"工具执行错误: {e}"
 
@@ -191,8 +194,8 @@ class AIEngineBridge:
         except Exception as e:
             return {"type": "error", "message": f"错误: {e}"}
 
-    def execute_tool(self, tool_name: str, tool_args: str):
-        """直接执行工具"""
+    def execute_tool(self, tool_name: str, tool_args=None):
+        """直接执行工具（参数为 dict；JSON 字符串会被自动解析）"""
         if not self.cli:
             return "❌ Lix核心未初始化"
 

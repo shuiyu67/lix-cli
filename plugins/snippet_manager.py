@@ -9,12 +9,17 @@ import time
 import hashlib
 from datetime import datetime
 from typing import List, Optional
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """代码片段管理器 - 保存和复用代码片段"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "snippet_manager"
+        self.description = "snippet_manager 工具"
+        self.tags = ["snippet_manager"]
         self.usage = """代码片段管理器
 
 操作:
@@ -43,22 +48,9 @@ class Liugin:
         self.snippets = []
         self._load_snippets()
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "snippet_manager",
-            "description": "代码片段管理器 - 保存、搜索、复用常用代码片段，支持分类和标签",
-            "keywords": ["代码", "片段", "snippet", "模板", "复用", "保存", "搜索", "代码片段"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "snippet_manager",
-            "description": "代码片段管理器，支持添加、搜索、获取、删除代码片段",
-            "inputSchema": {
                 "type": "object",
                 "properties": {
                     "operation": {
@@ -78,12 +70,41 @@ class Liugin:
                 },
                 "required": ["operation"]
             }
+
+    def _rules(self):
+        return {
+            "add": [("name", None), ("language", '-l'), ("code", '-c'), ("tags", '-t'), ("description", '-d')],
+            "list": [("language", '-l'), ("tags", '-t')],
+            "get": [("name", None)],
+            "search": [("keyword", None)],
+            "delete": [("name", None)],
+            "edit": [("name", None), ("code", '-c')],
+            "export": [("file", None)],
+            "import": [("file", None)],
+            "tags": [],
+            "stats": [],
+            "recent": [("count", '-n')],
+            "copy": [("name", None)],
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        name = arguments.get("name", "")
-        return f"{op} {name}".strip()
+    def _handlers(self):
+        return {
+            "add": self._op_add,
+            "list": self._op_list,
+            "get": self._op_get,
+            "search": self._op_search,
+            "delete": self._op_delete,
+            "edit": self._op_edit,
+            "export": self._op_export,
+            "import": self._op_import,
+            "tags": self._op_tags,
+            "stats": self._op_stats,
+            "recent": self._op_recent,
+            "copy": self._op_copy,
+        }
+
+    def set_cli(self, cli):
+        self.cli = cli
 
     def _load_snippets(self):
         try:
@@ -103,36 +124,6 @@ class Liugin:
 
     def _gen_id(self, name: str) -> str:
         return hashlib.md5(f"{name}{time.time()}".encode()).hexdigest()[:8]
-
-    def handle(self, args: str) -> str:
-        try:
-            parts = self._parse_args(args)
-            if not parts:
-                return self._op_list([])
-
-            operation = parts[0].lower()
-            handlers = {
-                "add": self._op_add,
-                "list": self._op_list,
-                "get": self._op_get,
-                "search": self._op_search,
-                "delete": self._op_delete,
-                "edit": self._op_edit,
-                "export": self._op_export,
-                "import": self._op_import,
-                "tags": self._op_tags,
-                "stats": self._op_stats,
-                "recent": self._op_recent,
-                "copy": self._op_copy,
-            }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
-
-        except Exception as e:
-            return f"片段管理错误: {str(e)}"
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

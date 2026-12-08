@@ -95,10 +95,16 @@ class UnifiedToolManager:
             self._mcp_tools_cache = None
 
     def _load_plugins(self, plugins_dir: str) -> None:
-        """加载 Liugin 协议工具"""
+        """加载插件（统一 Skill 协议，参数全程 dict）"""
         import importlib.util
 
         if not os.path.exists(plugins_dir):
+            return
+
+        try:
+            from skills.base import Skill
+        except ImportError as e:
+            print(f"{Fore.RED}无法导入 Skill 基类，插件未加载: {e}{Style.RESET_ALL}")
             return
 
         enabled_plugins = self._get_enabled_plugins(plugins_dir)
@@ -125,33 +131,41 @@ class UnifiedToolManager:
                 elif hasattr(module, 'Plugin'):
                     plugin_class = module.Plugin
 
-                if plugin_class:
-                    plugin_instance = plugin_class()
+                if not plugin_class:
+                    continue
 
-                    if hasattr(plugin_instance, 'set_cli') and self.cli:
-                        plugin_instance.set_cli(self.cli)
+                if not issubclass(plugin_class, Skill):
+                    print(f"{Fore.RED}插件 '{plugin_name}' 未继承 Skill 基类，已跳过"
+                          f"{Style.RESET_ALL}")
+                    continue
 
-                    tool_info = plugin_instance.get_tool_info()
-                    tool_name = tool_info.get('name', plugin_name)
+                plugin_instance = plugin_class()
 
-                    mcp_definition = None
-                    if hasattr(plugin_instance, 'get_mcp_definition'):
-                        mcp_definition = plugin_instance.get_mcp_definition()
+                if hasattr(plugin_instance, 'set_cli') and self.cli:
+                    plugin_instance.set_cli(self.cli)
 
-                    self._tools[tool_name] = {
-                        'name': tool_name,
-                        'description': tool_info.get('description', ''),
-                        'keywords': tool_info.get('keywords', []),
-                        'usage': tool_info.get('usage', ''),
-                        'handler': plugin_instance.handle,
-                        'protocol': 'liugin',
-                        'instance': plugin_instance,
-                        'mcp_definition': mcp_definition
-                    }
-                    self._protocol_map[tool_name] = 'liugin'
+                tool_name = plugin_instance.name or plugin_name
+                tool_def = plugin_instance.get_tool_definition()
+
+                self._tools[tool_name] = {
+                    'name': tool_name,
+                    'description': plugin_instance.description,
+                    'keywords': list(getattr(plugin_instance, 'tags', []) or []),
+                    'usage': getattr(plugin_instance, 'usage', ''),
+                    'handler': self._create_skill_handler(plugin_instance),
+                    'protocol': 'skill',
+                    'format': 'python',
+                    'instance': plugin_instance,
+                    'tool_definition': tool_def,
+                    'anthropic_definition': plugin_instance.get_anthropic_tool_definition(),
+                    'mcp_definition': plugin_instance.get_mcp_definition(),
+                }
+                self._protocol_map[tool_name] = 'skill'
+
+                vprint(f"{Fore.GREEN}已加载插件 (skill): {tool_name}{Style.RESET_ALL}")
 
             except Exception as e:
-                print(f"{Fore.RED}加载 Liugin '{plugin_name}' 失败: {e}{Style.RESET_ALL}")
+                print(f"{Fore.RED}加载插件 '{plugin_name}' 失败: {e}{Style.RESET_ALL}")
 
     def _load_skills(self, skills_dir: str) -> None:
         """加载 Skill 协议工具 (支持 Markdown 和 Python 两种格式)"""
@@ -211,40 +225,43 @@ class UnifiedToolManager:
             print(f"{Fore.RED}加载 Skills 失败: {e}{Style.RESET_ALL}")
 
     def _create_skill_handler(self, skill) -> callable:
-        """为 Skill 创建兼容 Plugin 的 handler"""
+        """为 Skill 创建 handler。
+
+        handler 只接受结构化参数（dict 或 kwargs）。传字符串会明确报错，
+        不再做「字符串 → kwargs」的猜测解析 —— 那条路径会丢字段
+        （content 里的换行、引号装不进空格分隔的字符串）。
+        """
         from skills.base import MarkdownSkill
 
-        def handler(args: str):
-            """Skill handler - 返回 ToolResult"""
-            kwargs = {}
+        skill_name = getattr(skill, 'name', '?')
 
-            args = args.strip()
-            if args.startswith('{'):
-                try:
-                    kwargs = json.loads(args)
-                except json.JSONDecodeError:
-                    kwargs = {'operation': args}
-            elif '=' in args:
-                for part in args.split():
-                    if '=' in part:
-                        k, v = part.split('=', 1)
-                        kwargs[k.strip()] = v.strip()
-                    else:
-                        kwargs.setdefault('operation', part)
-            else:
-                kwargs = {'operation': args}
+        def handler(arg=None, **kwargs):
+            call_kwargs: Dict[str, Any] = {}
+
+            if isinstance(arg, dict):
+                call_kwargs.update(arg)
+            elif isinstance(arg, str) and arg.strip():
+                hint = self.schema_hint(skill_name)
+                msg = f"工具 {skill_name} 只接受结构化参数(dict)，收到字符串: {arg[:80]!r}"
+                if hint:
+                    msg += f"\n{hint}"
+                return ToolResult.fail(msg, ErrorCode.INVALID_ARGS, tool_name=skill_name)
+            call_kwargs.update(kwargs)
 
             if isinstance(skill, MarkdownSkill):
-                return ToolResult.ok(f"[Skill: {skill.name}]\n{skill.instructions}")
+                return ToolResult.ok(f"[Skill: {skill.name}]\n{skill.instructions}",
+                                     tool_name=skill_name)
 
             if hasattr(skill, 'run'):
-                result = skill.run(**kwargs)
+                result = skill.run(**call_kwargs)
                 if result.success:
-                    return ToolResult.ok(result.message or str(result.data))
-                else:
-                    return ToolResult.fail(str(result.error), ErrorCode.EXEC_FAILED)
+                    return ToolResult.ok(result.message or str(result.data),
+                                         tool_name=skill_name)
+                return ToolResult.fail(str(result.error), ErrorCode.EXEC_FAILED,
+                                       tool_name=skill_name)
 
-            return ToolResult.fail(f"未知的技能类型: {type(skill)}", ErrorCode.NOT_IMPLEMENTED)
+            return ToolResult.fail(f"未知的技能类型: {type(skill)}",
+                                   ErrorCode.NOT_IMPLEMENTED, tool_name=skill_name)
 
         return handler
 
@@ -565,47 +582,92 @@ class UnifiedToolManager:
         """获取工具使用的协议"""
         return self._protocol_map.get(name)
 
-    def execute(self, tool_name: str, args: str = "", **kwargs) -> ToolResult:
-        """执行工具调用，返回 ToolResult"""
+    # 参数类错误的识别前缀：命中就把 schema 一起回给模型，让它自己改对
+    _ARG_ERROR_MARKERS = ("缺少", "需要", "参数", "格式", "不支持的操作", "无效")
+
+    def schema_hint(self, tool_name: str) -> str:
+        """把工具的入参 schema 压成一行可读提示，用于错误回执。
+
+        模型调错格式时，光说"参数不对"它改不动；带上字段名、类型、
+        枚举和必填标记，它下一轮就能自己修正。
+        """
+        tool = self._tools.get(tool_name)
+        if not tool:
+            return ""
+        schema = (tool.get('mcp_definition') or {}).get('inputSchema') or {}
+        props = schema.get('properties') or {}
+        if not props:
+            return ""
+        required = set(schema.get('required') or [])
+
+        segs = []
+        for pname, spec in props.items():
+            if not isinstance(spec, dict):
+                spec = {}
+            ptype = spec.get('type', 'string')
+            seg = f"{pname}({ptype}"
+            enum = spec.get('enum')
+            if enum:
+                seg += "，可选: " + "/".join(str(e) for e in enum)
+            desc = (spec.get('description') or '').strip().replace("\n", " ")
+            if desc:
+                seg += "，" + desc[:50]
+            seg += ")"
+            if pname in required:
+                seg += "[必填]"
+            segs.append(seg)
+
+        return f"{tool_name} 的正确参数: " + ", ".join(segs)
+
+    def _arg_error_receipt(self, tool_name: str, message: str) -> str:
+        """参数类错误补上 schema + 重试指引；其它错误原样返回。
+
+        弱模型拿到"参数不对"容易转去问用户，所以这里明确要求它按格式重试，
+        而不是把错误当成人话去讨论。
+        """
+        hint = self.schema_hint(tool_name)
+        if hint and any(m in message for m in self._ARG_ERROR_MARKERS):
+            return (f"{message}\n{hint}\n"
+                    f"→ 这是参数格式问题，请立刻按上面的参数格式重新调用 {tool_name}，"
+                    f"不要改成文字回复或反问用户。")
+        return message
+
+    def execute(self, tool_name: str, args=None, **kwargs) -> ToolResult:
+        """执行工具调用，返回 ToolResult。
+
+        参数统一为结构化 dict：``args`` 传 dict，或用 kwargs 展开。
+        字符串入口已废弃，传字符串会明确报错，并把正确 schema 一起返回，
+        让模型下一轮自己改正。
+        """
         with self._lock:
             tool = self._tools.get(tool_name)
 
         if not tool:
             return ToolResult.fail(f"未找到工具: {tool_name}", ErrorCode.NOT_FOUND, tool_name=tool_name)
 
+        if isinstance(args, dict):
+            call_kwargs = {**args, **kwargs}
+        elif isinstance(args, str) and args.strip():
+            hint = self.schema_hint(tool_name)
+            msg = f"工具 {tool_name} 只接受结构化参数(dict)，收到字符串: {args[:80]!r}"
+            if hint:
+                msg += f"\n{hint}"
+            return ToolResult.fail(msg, ErrorCode.INVALID_ARGS, tool_name=tool_name)
+        else:
+            call_kwargs = dict(kwargs)
+
         try:
-            handler = tool['handler']
-            protocol = tool['protocol']
-            instance = tool.get('instance')
-
-            if protocol == 'skill' and kwargs:
-                skill = tool['instance']
-                result = skill.run(**kwargs)
-                if result.success:
-                    return ToolResult.ok(result.message or str(result.data), tool_name=tool_name)
-                else:
-                    return ToolResult.fail(str(result.error), ErrorCode.EXEC_FAILED, tool_name=tool_name)
-
-            elif protocol == 'liugin' and kwargs and not args:
-                if instance and hasattr(instance, 'convert_mcp_args'):
-                    args = instance.convert_mcp_args(kwargs)
-                else:
-                    args = self._convert_mcp_args_to_plugin_args(tool_name, kwargs, instance)
-
-            result = handler(args)
-            # 兼容：handler 可能返回 ToolResult 或字符串
+            result = tool['handler'](call_kwargs)
             if isinstance(result, ToolResult):
                 result.tool_name = tool_name
+                if not result.success:
+                    result.error_message = self._arg_error_receipt(tool_name, result.error_message)
                 return result
             return ToolResult.ok(result if result is not None else "执行完成", tool_name=tool_name)
 
         except Exception as e:
             logger.exception(f"工具 {tool_name} 执行异常")
             return ToolResult.fail(str(e), ErrorCode.INTERNAL_ERROR, tool_name=tool_name)
-
-    def execute_dict(self, tool_name: str, args: str = "", **kwargs) -> Dict[str, Any]:
-        """执行工具调用，返回 dict（兼容旧接口）"""
-        return self.execute(tool_name, args, **kwargs).to_dict()
 
     # ==================== MCP 协议支持 ====================
 
@@ -617,81 +679,24 @@ class UnifiedToolManager:
             return self._mcp_tools_cache.copy()
 
     def mcp_call(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """MCP 格式的工具调用入口"""
+        """MCP 格式的工具调用入口。arguments 原样透传给 Skill。"""
         tool = self._tools.get(tool_name)
 
         if not tool:
             return ToolResult.fail(f"未找到工具: {tool_name}", ErrorCode.NOT_FOUND, tool_name=tool_name).to_mcp()
 
         try:
-            protocol = tool['protocol']
-            instance = tool.get('instance')
-
-            if protocol == 'liugin':
-                args = self._convert_mcp_args_to_plugin_args(tool_name, arguments, instance)
-                result = tool['handler'](args)
-                # 兼容：handler 可能返回 ToolResult 或字符串
-                if isinstance(result, ToolResult):
-                    result.tool_name = tool_name
-                    return result.to_mcp()
-                return ToolResult.ok(result or "执行完成", tool_name=tool_name).to_mcp()
-
-            elif protocol == 'skill':
-                from skills.base import MarkdownSkill
-
-                if isinstance(instance, MarkdownSkill):
-                    return ToolResult.ok(f"[Skill: {instance.name}]\n{instance.instructions}", tool_name=tool_name).to_mcp()
-
-                if hasattr(instance, 'run'):
-                    result = instance.run(**arguments)
-                    if result.success:
-                        return ToolResult.ok(result.message or str(result.data), tool_name=tool_name).to_mcp()
-                    else:
-                        return ToolResult.fail(str(result.error), ErrorCode.EXEC_FAILED, tool_name=tool_name).to_mcp()
-
-            return ToolResult.fail(f"未知协议类型: {protocol}", ErrorCode.INTERNAL_ERROR, tool_name=tool_name).to_mcp()
+            result = tool['handler'](arguments or {})
+            if isinstance(result, ToolResult):
+                result.tool_name = tool_name
+                if not result.success:
+                    result.error_message = self._arg_error_receipt(tool_name, result.error_message)
+                return result.to_mcp()
+            return ToolResult.ok(result or "执行完成", tool_name=tool_name).to_mcp()
 
         except Exception as e:
             logger.exception(f"MCP 调用 {tool_name} 异常")
             return ToolResult.fail(str(e), ErrorCode.INTERNAL_ERROR, tool_name=tool_name).to_mcp()
-
-    def _convert_mcp_args_to_plugin_args(self, tool_name: str, arguments: Dict[str, Any],
-                                          instance: Any) -> str:
-        """将 MCP 结构化参数转换为 Plugin 的 args 字符串"""
-        if instance and hasattr(instance, 'convert_mcp_args'):
-            return instance.convert_mcp_args(arguments)
-
-        if 'args' in arguments:
-            return arguments['args']
-
-        parts = []
-
-        if 'operation' in arguments:
-            parts.append(arguments['operation'])
-        elif 'action' in arguments:
-            parts.append(arguments['action'])
-
-        for key, value in arguments.items():
-            if key in ('operation', 'action'):
-                continue
-
-            if isinstance(value, bool):
-                if value:
-                    parts.append(f"-{key}")
-            elif isinstance(value, (list, tuple)):
-                for v in value:
-                    parts.append(f"--{key}")
-                    parts.append(self._quote_if_needed(str(v)))
-            else:
-                parts.append(f"--{key}")
-                parts.append(self._quote_if_needed(str(value)))
-
-        return ' '.join(parts)
-
-    def _quote_if_needed(self, s: str) -> str:
-        if ' ' in s or '"' in s:
-            return f'"{s}"'
-        return s
 
     def _mcp_success(self, text: str) -> Dict[str, Any]:
         """MCP 成功响应（兼容旧接口，推荐用 ToolResult.ok().to_mcp()）"""

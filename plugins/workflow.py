@@ -24,6 +24,7 @@ import time
 import uuid
 from datetime import datetime
 from colorama import Fore, Style
+from skills.base import LiuginSkill, SkillResult
 
 
 # ── YAML 解析（内置轻量实现，不依赖 PyYAML） ──
@@ -494,18 +495,40 @@ class WorkflowEngine:
             if not tool_mgr:
                 return {'output': '', 'exit_code': 1, 'error': '工具管理器不可用'}
 
-            # 解析参数
-            args_str = str(tool_args) if tool_args else ''
+            # 解析参数：工具统一接收结构化 dict
+            if isinstance(tool_args, dict):
+                args_dict = dict(tool_args)
+            elif isinstance(tool_args, str) and tool_args.strip():
+                try:
+                    parsed = json.loads(tool_args)
+                except json.JSONDecodeError as e:
+                    return {
+                        'output': '',
+                        'exit_code': 1,
+                        'error': f'步骤 args 必须是映射或 JSON 对象，无法解析: {e}',
+                    }
+                if not isinstance(parsed, dict):
+                    return {
+                        'output': '',
+                        'exit_code': 1,
+                        'error': f'步骤 args 必须是映射或 JSON 对象，收到 {type(parsed).__name__}',
+                    }
+                args_dict = parsed
+            else:
+                args_dict = {}
 
             # 调用工具
             if hasattr(tool_mgr, 'execute'):
-                result = tool_mgr.execute(tool_name, args_str)
-                output = result.get('result', '') if isinstance(result, dict) else str(result)
+                result = tool_mgr.execute(tool_name, args_dict)
+                success = getattr(result, 'success', True)
+                output = str(result)
+                if not success:
+                    return {'output': output, 'exit_code': 1, 'error': output}
             elif hasattr(tool_mgr, 'tools'):
                 # LiuginManager 兼容
                 tool = tool_mgr.get_tool_by_name(tool_name)
                 if tool and 'handler' in tool:
-                    output = tool['handler'](args_str)
+                    output = tool['handler'](args_dict)
                 else:
                     return {'output': '', 'exit_code': 1, 'error': f'未找到工具: {tool_name}'}
             else:
@@ -652,53 +675,90 @@ class WorkflowEngine:
 
 # ── Liugin 插件接口 ──
 
-class Liugin:
+class Liugin(LiuginSkill):
     """工作流插件"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "workflow"
+        self.description = "工作流引擎 - 执行、管理 YAML 定义的自动化工作流"
+        self.tags = ["工作流", "workflow", "yaml", "自动化", "编排", "pipeline"]
         self.engine = None
-        self.usage = """工作流工具使用方法：
+        self.usage = """workflow 用法：
+{"operation": "run", "target": "deploy.yaml", "args": {"env": "prod"}}
+{"operation": "list"}
+{"operation": "states"}
+{"operation": "status", "target": "<工作流ID>"}
+{"operation": "resume", "target": "<工作流ID>"}
+{"operation": "abort", "target": "<工作流ID>"}
 
-JSON格式示例：
-{"action": "use_tool", "tool": "workflow", "args": "run deploy.yaml"} - 执行工作流
-{"action": "use_tool", "tool": "workflow", "args": "list"} - 列出工作流文件
-{"action": "use_tool", "tool": "workflow", "args": "states"} - 查看运行记录
-{"action": "use_tool", "tool": "workflow", "args": "status <id>"} - 查看状态
-{"action": "use_tool", "tool": "workflow", "args": "resume <id>"} - 恢复执行
-{"action": "use_tool", "tool": "workflow", "args": "abort <id>"} - 中止工作流
+步骤类型: tool / shell / echo / wait / set / if
+变量引用: {{steps.name.output}} {{env.VAR}} {{args.param}}"""
 
-工作流 YAML 格式示例：
-name: deploy
-description: 部署流程
-steps:
-  - name: lint
-    type: shell
-    command: "npm run lint"
-  - name: test
-    type: shell
-    command: "npm test"
-    continue_on_error: true
-  - name: build
-    type: shell
-    command: "npm run build"
-    if: "{{test.exit_code}} == 0"
-  - name: notify
-    type: echo
-    message: "构建完成: {{build.output}}"
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["run", "list", "states", "status", "resume", "abort"],
+                    "description": "run=执行 / list=列出工作流 / states=运行记录 / status=状态 / resume=恢复 / abort=中止"
+                },
+                "target": {
+                    "type": "string",
+                    "description": "工作流文件路径（run）或工作流 ID（status/resume/abort）"
+                },
+                "args": {
+                    "type": "object",
+                    "description": "工作流参数（run 时传给工作流）"
+                }
+            },
+            "required": ["operation"]
+        }
 
-支持的步骤类型:
-  - tool: 调用插件工具 (tool, args)
-  - shell: 执行系统命令 (command, cwd, timeout)
-  - echo: 打印消息 (message)
-  - wait: 等待 (seconds)
-  - set: 设置变量 (variables)
-  - if: 条件分支 (condition, then, else)
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
 
-变量引用:
-  {{steps.step_name.output}}  - 步骤输出
-  {{steps.step_name.exit_code}} - 步骤退出码
-  {{env.VAR_NAME}} - 环境变量
-  {{args.param}} - 工作流参数"""
+            target = str(kwargs.get("target", "") or "").strip()
+            wf_args = kwargs.get("args")
+            if not isinstance(wf_args, dict):
+                wf_args = {}
+
+            if self.engine is None:
+                return SkillResult(success=False, error="工作流引擎未初始化（缺少 CLI 上下文）")
+
+            if operation == "run":
+                if not target:
+                    return SkillResult(success=False, error="run 需要 target 参数（工作流文件路径）")
+                return self._wrap(self.engine.run(target, wf_args))
+
+            if operation == "list":
+                return self._wrap(self.engine.list_workflows())
+
+            if operation == "states":
+                return self._wrap(self.engine.list_states())
+
+            if operation in ("status", "resume", "abort"):
+                if not target:
+                    return SkillResult(success=False, error=f"{operation} 需要 target 参数（工作流 ID）")
+                fn = {
+                    "status": self.engine.status,
+                    "resume": self.engine.resume,
+                    "abort": self.engine.abort,
+                }[operation]
+                return self._wrap(fn(target))
+
+            return SkillResult(
+                success=False,
+                error=f"未知操作: {operation}。可用: run / list / states / status / resume / abort"
+            )
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"工作流操作错误: {e}")
 
     def set_cli(self, cli):
         self.cli = cli
@@ -707,98 +767,5 @@ steps:
         cli.register_liugin_command('wf', self.command_handler)
 
     def command_handler(self, args):
-        return self.handle(args)
+        return self._cmd(args, ["operation", "target"])
 
-    def get_tool_info(self):
-        return {
-            "name": "workflow",
-            "description": "工作流引擎 - YAML 定义的多步骤自动化流程，支持变量传递、条件分支、断点续跑",
-            "keywords": ["workflow", "工作流", "流程", "自动化", "pipeline", "deploy", "build", "run"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "workflow",
-            "description": "工作流引擎 - 执行、管理 YAML 定义的自动化工作流",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["run", "list", "states", "status", "resume", "abort"],
-                        "description": "操作类型"
-                    },
-                    "target": {
-                        "type": "string",
-                        "description": "工作流文件路径(run) 或工作流ID(status/resume/abort)"
-                    },
-                    "args": {
-                        "type": "object",
-                        "description": "工作流参数 (run 时使用)"
-                    }
-                },
-                "required": ["operation"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        target = arguments.get("target", "")
-        args = arguments.get("args", "")
-        if args and isinstance(args, dict):
-            args_str = ' '.join(f'{k}={v}' for k, v in args.items())
-            return f"{op} {target} {args_str}".strip()
-        return f"{op} {target}".strip()
-
-    def handle(self, args):
-        try:
-            args = args.strip()
-            if not args:
-                return self.usage
-
-            parts = args.split(None, 2)
-            action = parts[0].lower()
-
-            if action == 'run':
-                if len(parts) < 2:
-                    return "❌ 请指定工作流文件: workflow run <file.yaml>"
-                path = parts[1]
-                # 解析内联参数
-                wf_args = {}
-                if len(parts) > 2:
-                    for part in parts[2].split():
-                        if '=' in part:
-                            k, v = part.split('=', 1)
-                            wf_args[k] = v
-                return self.engine.run(path, wf_args)
-
-            elif action == 'list':
-                return self.engine.list_workflows()
-
-            elif action == 'states':
-                return self.engine.list_states()
-
-            elif action == 'status':
-                if len(parts) < 2:
-                    return "❌ 请指定工作流 ID: workflow status <id>"
-                return self.engine.status(parts[1])
-
-            elif action == 'resume':
-                if len(parts) < 2:
-                    return "❌ 请指定工作流 ID: workflow resume <id>"
-                return self.engine.resume(parts[1])
-
-            elif action == 'abort':
-                if len(parts) < 2:
-                    return "❌ 请指定工作流 ID: workflow abort <id>"
-                return self.engine.abort(parts[1])
-
-            else:
-                # 默认当作 run
-                if os.path.exists(action):
-                    return self.engine.run(action)
-                return f"❌ 未知操作: {action}\n\n{self.usage}"
-
-        except Exception as e:
-            return f"❌ 工作流操作错误: {e}"

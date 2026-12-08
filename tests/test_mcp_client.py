@@ -163,7 +163,7 @@ def test_unified_manager_bridges_external_mcp(tmp_path, monkeypatch):
         echo_def = next(t for t in mgr.get_mcp_tools() if t["name"] == "fake__echo")
         assert "text" in echo_def["inputSchema"]["properties"]
 
-        res = mgr.execute("fake__echo", '{"text": "hello"}')
+        res = mgr.execute("fake__echo", {"text": "hello"})
         assert res.success
         assert "hello" in (res.data or "")
     finally:

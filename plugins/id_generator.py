@@ -11,90 +11,111 @@ from datetime import datetime
 from typing import List
 
 
-class Liugin:
-    """UUID / ID 生成器 - 多格式唯一标识符生成"""
+from skills.base import LiuginSkill, SkillResult
+
+
+class Liugin(LiuginSkill):
+    """UUID / ID 生成器 - 多格式唯一标识符生成
+
+    协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
+    """
 
     def __init__(self):
-        self.usage = """UUID / ID 生成器
-
-操作:
-  uuid [-v 版本] [-n 数量]       - 生成 UUID（默认 v4）
-                                   v1=时间戳  v4=随机  v5=命名
-  nanoid [-s 长度] [-n 数量]     - 生成 NanoID（默认21位）
-  short [-s 长度] [-n 数量]      - 生成短ID（默认8位）
-  snowflake [-n 数量]            - 生成雪花ID（时间排序）
-  custom <模板> [-n 数量]        - 自定义格式生成
-                                   模板: {U}=大写字母 {L}=小写 {D}=数字 {X}=十六进制
-  ulid [-n 数量]                 - 生成 ULID（时间排序+随机）
-  timestamp                      - 当前时间戳（秒/毫秒/微秒）
-  from_name <命名空间> <名称>   - 基于名称生成确定性 UUID (v5)
-  batch <类型> [-n 数量] [-o 文件] - 批量生成并保存到文件
-
-示例:
-  id_generator uuid
-  id_generator uuid -v 1 -n 5
-  id_generator nanoid -s 16
-  id_generator short -s 6 -n 10
-  id_generator custom "USER-{D}{D}{D}{D}{U}{U}" -n 5
-  id_generator snowflake -n 3
-  id_generator batch uuid -n 100 -o ids.txt
-"""
-        self.cli = None
+        super().__init__()
+        self.name = "id_generator"
+        self.description = "UUID/ID 生成器 - 支持 UUID、NanoID、短ID、雪花ID、ULID、自定义格式"
+        self.tags = ["uuid", "id", "生成", "唯一", "标识", "nanoid", "snowflake", "ulid", "短id"]
+        self.usage = """id_generator 用法：
+{"operation": "uuid"}                              - UUID v4
+{"operation": "uuid", "version": 1, "count": 5}    - UUID v1 × 5
+{"operation": "nanoid", "length": 16}              - 16 位 NanoID
+{"operation": "custom", "template": "ORDER-{D}{D}{D}"} - 自定义模板
+{"operation": "from_name", "namespace": "dns", "name": "example.com"}"""
         self._machine_id = random.randint(0, 1023)
         self._sequence = 0
         self._last_ts = 0
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "id_generator",
-            "description": "UUID/ID 生成器 - 支持 UUID、NanoID、短ID、雪花ID、ULID、自定义格式",
-            "keywords": ["uuid", "id", "生成", "唯一", "标识", "nanoid", "snowflake", "ulid", "短id"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "id_generator",
-            "description": "UUID/ID 生成器，支持多种格式",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["uuid", "nanoid", "short", "snowflake", "custom",
-                                 "ulid", "timestamp", "from_name", "batch"],
-                        "description": "操作类型"
-                    },
-                    "version": {"type": "integer", "description": "UUID 版本 (1/4/5)"},
-                    "length": {"type": "integer", "description": "ID 长度"},
-                    "count": {"type": "integer", "description": "生成数量"},
-                    "template": {"type": "string", "description": "自定义模板"},
-                    "namespace": {"type": "string", "description": "命名空间"},
-                    "name": {"type": "string", "description": "名称"},
-                    "output": {"type": "string", "description": "输出文件"}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["uuid", "nanoid", "short", "snowflake", "custom",
+                             "ulid", "timestamp", "from_name", "batch"],
+                    "description": (
+                        "uuid=UUID / nanoid=NanoID / short=短ID / snowflake=雪花ID / "
+                        "custom=自定义模板 / ulid=ULID / timestamp=时间戳 / "
+                        "from_name=确定性UUID / batch=批量生成"
+                    )
                 },
-                "required": ["operation"]
-            }
+                "version": {"type": "integer", "description": "UUID 版本 (1/4/5)"},
+                "length": {"type": "integer", "description": "ID 长度（nanoid/short 用）"},
+                "count": {"type": "integer", "description": "生成数量"},
+                "template": {"type": "string", "description": "自定义模板，{U}大写 {L}小写 {D}数字 {X}十六进制"},
+                "namespace": {"type": "string", "description": "命名空间 dns/url/oid/x500（from_name 用）"},
+                "name": {"type": "string", "description": "名称（from_name 用）"},
+                "id_type": {"type": "string", "description": "批量生成的类型 uuid/nanoid/short/snowflake/ulid（batch 用）"},
+                "output": {"type": "string", "description": "输出文件（batch 用）"}
+            },
+            "required": ["operation"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        count = arguments.get("count", "")
-        parts = [op]
-        if count:
-            parts.extend(["-n", str(count)])
-        return " ".join(parts)
+    _OP_ALIASES = {"generate": "uuid", "guid": "uuid", "random": "nanoid"}
 
-    def handle(self, args: str) -> str:
+    def execute(self, **kwargs) -> SkillResult:
         try:
-            parts = self._parse_args(args)
-            if not parts:
-                return self._op_uuid([])
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                operation = "uuid"
+            operation = self._OP_ALIASES.get(operation, operation)
 
-            operation = parts[0].lower()
+            count = kwargs.get("count")
+            version = kwargs.get("version")
+            length = kwargs.get("length")
+            template = kwargs.get("template")
+            namespace = kwargs.get("namespace")
+            name = kwargs.get("name")
+            id_type = kwargs.get("id_type")
+            output = kwargs.get("output")
+
+            parts: List[str] = []
+            if operation in ("uuid",):
+                if version:
+                    parts += ["-v", str(version)]
+                if count:
+                    parts += ["-n", str(count)]
+            elif operation in ("nanoid", "short"):
+                if length:
+                    parts += ["-s", str(length)]
+                if count:
+                    parts += ["-n", str(count)]
+            elif operation in ("snowflake", "ulid"):
+                if count:
+                    parts += ["-n", str(count)]
+            elif operation == "custom":
+                if not template:
+                    return SkillResult(success=False, error="custom 需要 template 参数")
+                parts.append(str(template))
+                if count:
+                    parts += ["-n", str(count)]
+            elif operation == "from_name":
+                if not namespace or not name:
+                    return SkillResult(success=False, error="from_name 需要 namespace 和 name")
+                parts += [str(namespace), str(name)]
+            elif operation == "batch":
+                if not id_type:
+                    return SkillResult(success=False, error="batch 需要 id_type 参数")
+                parts.append(str(id_type))
+                parts += ["-n", str(count or 10)]
+                if output:
+                    parts += ["-o", str(output)]
+            elif operation == "timestamp":
+                pass
+            else:
+                return SkillResult(success=False, error=f"不支持的操作 '{operation}'")
+
             handlers = {
                 "uuid": self._op_uuid,
                 "nanoid": self._op_nanoid,
@@ -106,14 +127,10 @@ class Liugin:
                 "from_name": self._op_from_name,
                 "batch": self._op_batch,
             }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
+            return self._wrap(handlers[operation](parts))
 
         except Exception as e:
-            return f"ID 生成错误: {str(e)}"
+            return SkillResult(success=False, error=f"ID 生成错误: {e}")
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

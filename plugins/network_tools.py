@@ -2,37 +2,77 @@ import requests
 import time
 import socket
 from urllib.parse import urlparse
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """网络工具插件"""
     
     def __init__(self):
-        self.usage = """网络工具使用方法：/r
-network_tools <操作> <参数>/r
-例如:/r
-- network_tools ping www.baidu.com - 测试网站连通性和延迟/r
-- network_tools get https://www.example.com - 获取网页内容/r
-- network_tools status https://www.example.com - 检查网站状态/r
-- network_tools headers https://www.example.com - 获取网站响应头/r
-- network_tools ip www.example.com - 获取网站IP地址/r
-/r
-详细说明:/r
-- ping操作: network_tools ping <域名或IP> - 测试连通性和延迟/r
-- get操作: network_tools get <URL> - 获取网页内容/r
-- status操作: network_tools status <URL> - 检查网站HTTP状态码/r
-- headers操作: network_tools headers <URL> - 获取网站响应头信息/r
-- ip操作: network_tools ip <域名> - 获取域名对应的IP地址/r
-/r
-使用工具的JSON格式示例:/r
-{"action": "use_tool", "tool": "network_tools", "args": "ping www.baidu.com"} - 测试百度连通性/r
-{"action": "use_tool", "tool": "network_tools", "args": "get https://www.example.com"} - 获取网页内容/r
-{"action": "use_tool", "tool": "network_tools", "args": "status https://www.example.com"} - 检查网站状态/r
-{"action": "use_tool", "tool": "network_tools", "args": "headers https://www.example.com"} - 获取响应头/r
-{"action": "use_tool", "tool": "network_tools", "args": "ip www.example.com"} - 获取IP地址/r
-"""
-        self.cli = None  # CLI实例引用
-        self.timeout = 10  # 请求超时时间（秒）
+        super().__init__()
+        self.name = "network_tools"
+        self.description = "网络工具，用于测试连通性、获取网页内容、解析IP等"
+        self.tags = ["网络", "ping", "http", "url", "网页", "ip", "连通性", "请求"]
+        self.usage = """network_tools 用法：
+{"operation": "ping", "target": "www.baidu.com"}
+{"operation": "get", "target": "https://www.example.com"}
+{"operation": "status", "target": "https://www.example.com"}
+{"operation": "headers", "target": "https://www.example.com"}
+{"operation": "ip", "target": "www.example.com"}"""
+        self.timeout = 10
+
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["ping", "get", "status", "headers", "ip", "website"],
+                    "description": (
+                        "ping=测试连通性和延迟 / get=获取网页内容 / status=检查HTTP状态码 / "
+                        "headers=获取响应头 / ip=解析域名IP / website=获取网页内容（同 get）"
+                    )
+                },
+                "target": {
+                    "type": "string",
+                    "description": "目标网址、域名或 IP"
+                }
+            },
+            "required": ["operation", "target"]
+        }
+
+    _OP_ALIASES = {"website": "get", "fetch": "get", "curl": "get", "resolve": "ip"}
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            operation = self._OP_ALIASES.get(operation, operation)
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            target = str(kwargs.get("target", "") or "").strip()
+            if not target:
+                return SkillResult(success=False, error="缺少参数: target（网址、域名或 IP）")
+
+            handlers = {
+                "ping": self._ping,
+                "get": self._get_content,
+                "status": self._check_status,
+                "headers": self._get_headers,
+                "ip": self._get_ip,
+            }
+
+            handler = handlers.get(operation)
+            if not handler:
+                return SkillResult(
+                    success=False,
+                    error=f"不支持的操作 '{operation}'。支持: {', '.join(handlers.keys())}"
+                )
+            return self._wrap(handler(target))
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"网络工具操作错误: {e}")
     
     def set_cli(self, cli):
         """设置CLI实例引用"""
@@ -44,120 +84,15 @@ network_tools <操作> <参数>/r
     
     def command_handler(self, args):
         """处理 /net 命令"""
-        # 解析参数
-        parts = args.strip().split(maxsplit=1)
-        if len(parts) < 1:
-            return "请提供操作类型: ping, get, status, headers, ip 等"
-        
-        operation = parts[0].lower()
-        remaining_args = parts[1] if len(parts) > 1 else ""
-        
-        # 调用实际的网络工具功能
-        return self.handle(f"{operation} {remaining_args}")
-    
+        return self._cmd(args, ["operation", "target"])
+
     def ping_command_handler(self, args):
         """处理 /ping 命令"""
-        return self.handle(f"ping {args}")
-    
+        return self._cmd(f"ping {args}", ["operation", "target"])
+
     def website_command_handler(self, args):
         """处理 /website 命令"""
-        return self.handle(f"status {args}")
-    
-    def get_tool_info(self):
-        return {
-            "name": "network_tools",
-            "description": "网络工具，用于测试网站连通性、获取网页内容、检查网站状态、获取响应头、解析IP地址等",
-            "keywords": ["网络", "ping", "网站", "状态", "网页", "IP", "headers", "get", "网络工具", "连通性", "延迟"],
-            "usage": """network_tools 工具使用说明：
-JSON格式示例：
-{"action": "use_tool", "tool": "network_tools", "args": "ping www.baidu.com"} - 测试百度连通性
-{"action": "use_tool", "tool": "network_tools", "args": "get https://www.example.com"} - 获取网页内容
-{"action": "use_tool", "tool": "network_tools", "args": "status https://www.example.com"} - 检查网站状态
-{"action": "use_tool", "tool": "network_tools", "args": "headers https://www.example.com"} - 获取网站响应头
-{"action": "use_tool", "tool": "network_tools", "args": "ip www.example.com"} - 获取网站IP地址"""
-        }
-    
-    def get_mcp_definition(self):
-        return {
-            "name": "network_tools",
-            "description": "网络工具，用于测试连通性、获取网页内容、解析IP等",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["ping", "website", "headers", "ip"],
-                        "description": "操作类型"
-                    },
-                    "target": {
-                        "type": "string",
-                        "description": "目标网址或IP"
-                    }
-                },
-                "required": ["operation", "target"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        target = arguments.get("target", "")
-        return f"{op} {target}"
-
-    def handle(self, args):
-        """处理网络工具请求"""
-        try:
-            # 解析参数
-            parts = args.strip().split(maxsplit=1)
-            if len(parts) < 1:
-                return "错误：参数不足。请提供操作类型。\n可用操作: ping, get, status, headers, ip"
-            
-            operation = parts[0].lower()
-            
-            if operation == "ping":
-                # 测试网站连通性和延迟
-                if len(parts) < 2:
-                    return "错误：请提供要测试的域名或IP地址。格式: ping <域名或IP>"
-                
-                target = parts[1].strip()
-                return self._ping(target)
-            
-            elif operation == "get":
-                # 获取网页内容
-                if len(parts) < 2:
-                    return "错误：请提供URL。格式: get <URL>"
-                
-                url = parts[1].strip()
-                return self._get_content(url)
-            
-            elif operation == "status":
-                # 检查网站状态码
-                if len(parts) < 2:
-                    return "错误：请提供URL。格式: status <URL>"
-                
-                url = parts[1].strip()
-                return self._check_status(url)
-            
-            elif operation == "headers":
-                # 获取网站响应头
-                if len(parts) < 2:
-                    return "错误：请提供URL。格式: headers <URL>"
-                
-                url = parts[1].strip()
-                return self._get_headers(url)
-            
-            elif operation == "ip":
-                # 获取域名IP地址
-                if len(parts) < 2:
-                    return "错误：请提供域名。格式: ip <域名>"
-                
-                domain = parts[1].strip()
-                return self._get_ip(domain)
-            
-            else:
-                return f"错误：不支持的操作 '{operation}'。支持的操作有: ping, get, status, headers, ip。"
-        
-        except Exception as e:
-            return f"网络工具操作错误: {str(e)}"
+        return self._cmd(f"status {args}", ["operation", "target"])
     
     def _ping(self, target):
         """测试网站连通性和延迟"""

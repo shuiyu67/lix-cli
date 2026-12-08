@@ -21,8 +21,9 @@ class MemoryManager:
         self.memory_dir = os.path.join(project_dir, "memory")
         self.memory_file = os.path.join(project_dir, "MEMORY.md")
         self.chat_dir = os.path.join(project_dir, "chat_history")
-        self.compress_threshold = 50  # 超过 50 条消息触发压缩（兜底）
-        self.compress_ratio = 0.7    # token 感知压缩阈值：used/max_input_tokens >= 0.7 触发
+        self.compress_threshold = 50  # 已停用（保留属性仅为旧配置兼容）；触发只看用量占比
+        self.compress_ratio = 0.9    # 压缩阈值：used/max_input_tokens >= 0.9 触发
+        self.chars_per_token = 2.5   # 上游不返回 usage 时的本地估算比例（偏保守，宁早压不炸）
         self.keep_recent = 12        # 压缩时保留最近 N 条（编码常跨多轮，略高于原 10）
         self.max_summary_chars = 1500  # 摘要前单条消息截断上限（原硬编码 200，编码场景丢代码）
         self.compressed_blobs = []  # 累积的压缩摘要（避免二次摘要失真）
@@ -345,22 +346,59 @@ class MemoryManager:
         except (TypeError, ValueError):
             pass
 
+    def estimate_tokens(self, conversation: list) -> int:
+        """粗估对话占用 token 数。
+
+        只在上游不返回 ``usage.prompt_tokens`` 时用于兜底判断——按字符数 /
+        ``chars_per_token`` 估算，并给每条消息加固定的结构开销。比例取 2.5
+        （中英混合），故意估高：早压缩只是多花一次摘要，估低会直接把请求
+        顶到上下文上限报 400。
+        """
+        chars = 0
+        count = 0
+        for m in conversation or []:
+            if not isinstance(m, dict):
+                continue
+            count += 1
+            content = m.get("content")
+            if isinstance(content, str):
+                chars += len(content)
+            elif content is not None:
+                chars += len(str(content))
+            for tc in (m.get("tool_calls") or []):
+                fn = (tc or {}).get("function") or {}
+                chars += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+        return int(chars / self.chars_per_token) + count * 8
+
     def should_compress(self, conversation: list, prompt_tokens=None, max_input_tokens=None, ratio=None) -> bool:
+        """是否压缩上下文。
+
+        触发条件只有一条：``已用 / 上限 >= ratio``（默认 0.9）。手动 ``/compress``
+        不受此函数约束。消息条数不再参与判断。
+
+        已用量优先取上游返回的 ``usage.prompt_tokens``；上游不返回（部分中转站、
+        自建网关）时用 :meth:`estimate_tokens` 本地估算，否则阈值形同不存在。
         """
-        判断是否需要压缩上下文。
-        优先级:
-          1. token 感知: prompt_tokens/max_input_tokens >= ratio 触发（引擎需返回 max_input_tokens）
-          2. 兜底: 消息数超过 compress_threshold
-        """
-        if ratio is None:
+        try:
+            ratio = float(self.compress_ratio if ratio is None else ratio)
+        except (TypeError, ValueError):
             ratio = self.compress_ratio
-        if prompt_tokens and max_input_tokens:
-            try:
-                if int(max_input_tokens) > 0 and (int(prompt_tokens) / int(max_input_tokens)) >= ratio:
-                    return True
-            except (TypeError, ValueError):
-                pass
-        return len(conversation) > self.compress_threshold
+
+        try:
+            limit = int(max_input_tokens or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit <= 0:
+            return False
+
+        used = prompt_tokens
+        if not used:
+            used = self.estimate_tokens(conversation)
+        try:
+            used = int(used)
+        except (TypeError, ValueError):
+            return False
+        return used > 0 and (used / limit) >= ratio
 
     def _is_compressed_marker(self, m: dict) -> bool:
         """判断一条消息是否是我们自己产出的压缩摘要（避免二次摘要失真）"""
@@ -528,14 +566,22 @@ class MemoryManager:
     #  工具接口（供 AI 调用）
     # ══════════════════════════════════════════════
 
-    def handle_tool(self, args: str) -> str:
-        """处理 memory 工具调用"""
-        if not args or not args.strip():
-            return self._tool_help()
+    def handle_tool(self, args) -> str:
+        """处理 memory 工具调用。
 
-        parts = args.strip().split(None, 1)
-        action = parts[0].lower()
-        rest = parts[1].strip() if len(parts) > 1 else ""
+        参数可以是 dict（FC 路径，结构化直通）或字符串（斜杠命令等旧入口）。
+        """
+        if isinstance(args, dict):
+            action = (args.get("action") or "").strip().lower()
+            rest = (args.get("content") or args.get("query") or args.get("date") or "").strip()
+            if not action:
+                return self._tool_help()
+        else:
+            if not args or not args.strip():
+                return self._tool_help()
+            parts = args.strip().split(None, 1)
+            action = parts[0].lower()
+            rest = parts[1].strip() if len(parts) > 1 else ""
 
         if action == "write":
             if not rest:
@@ -658,6 +704,11 @@ JSON格式示例：
         self.cli = cli
         project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.memory = MemoryManager(project_dir)
+        # 聊天记录目录跟随当前工作区（会话历史按工作目录隔离）
+        chat_dir = getattr(cli, "chat_history_dir", None)
+        if chat_dir:
+            self.memory.chat_dir = chat_dir
+            os.makedirs(chat_dir, exist_ok=True)
         # 挂载到 cli 实例上供其他模块使用
         cli.memory_manager = self.memory
         # 注册命令

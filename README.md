@@ -24,7 +24,7 @@ Lix CLI 是一款基于 Python 的智能编程助手，集成了代码编辑、�
 
 ## v8.0 新特性
 
-- **Rich 面板式 TUI（默认）** — `rich` 驱动的可视化对话面板；自带**快照出口**（导出 text/svg/html），AI 开发界面时可把渲染结果读回自验，补上"看不见渲染"的反馈闭环。输入 `/tui` 进入，`/snapshot` 随时导出当前界面。
+- **Textual 全屏 TUI（默认）** — 观感按 iFlow CLI 实机抓屏重建（Catppuccin Mocha 配色、不刷背景、95% 宽信息框、双分隔线输入区）；斜杠命令内联菜单、`@` 文件补全、`Shift+Tab` 智能/YOLO/计划三模式环、AI 改文件后的 `+/-` 差异直接画在对话区（首次运行引导配置）。自带**快照出口**（导出 text/svg/html），AI 开发界面时能把渲染结果读回自验。输入 `/tui` 进入，`/snapshot` 随时导出当前界面。
 - **Token 感知压缩** — 自动读取 OpenAI 格式返回的 `usage.prompt_tokens`，当 `已用 token / 模型上下文窗口 ≥ 0.7`（可在 `config.json` 设 `system.compress_ratio` / `system.context_window` 覆盖）即触发上下文压缩，消息数阈值作为兜底，避免超窗截断。
 - **记忆模式** — 持久化 `MEMORY.md` + 每日日记 + 自动保存聊天记录 + 关键词检索；新增 `/memory mode <companion|work>` 切换与 `/compress` 手动压缩。
 
@@ -215,9 +215,10 @@ memory_plugin chat_search 图像生成
 |------|------|
 | `/help` | 显示帮助 |
 | `/safe` | 切换安全模式 |
-| `/engine list` | 列出可用引擎 |
-| `/engine switch <引擎>` | 切换引擎 |
-| `/engine.openai models` | 列出 OpenAI 引擎模型 |
+| `/model` | 列出模型 / 切换（`/model <名称>`） |
+| `/model add` | 添加模型：填参数 → 测连 → 确认 → 保存 |
+| `/model test [名称]` | 重测连通性 |
+| `/model rm <名称>` | 删除模型 |
 | `/chat save/list/open` | 聊天记录管理 |
 | `/file.read <路径>` | 读取文件 |
 | `/remote` | 远程连接帮助 |
@@ -225,6 +226,7 @@ memory_plugin chat_search 图像生成
 | `/scheduler` / `/remind` | 管理定时任务 |
 | `/memory` | 管理记忆系统 |
 | `/tui` | 切换 TUI 模式 |
+| `/diff` | Diff 显示方式（弹窗 / 主终端内 / 关闭） |
 | `/quit` | 退出 |
 
 ## Web UI

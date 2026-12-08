@@ -89,23 +89,38 @@ class ToolMixin:
         return tool_calls if tool_calls else None
 
     def process_tool_call(self, tool_call_data):
-        """处理工具调用(支持 Liugin 和 MCP 两种格式)"""
+        """处理工具调用(支持 Liugin 和 MCP 两种格式)
+
+        参数统一走 ``arguments`` 对象。历史上模型会用 ``"args": "create x y"``
+        这种字符串形式，那条路已经废弃：字符串到这里会被明确拒绝，
+        而不是像以前那样拼成字符串再解析（content 里的换行会丢）。
+        """
         try:
             tool_name = tool_call_data.get('tool')
-            args = tool_call_data.get('args', '')
             arguments = tool_call_data.get('arguments')
+            if not isinstance(arguments, dict):
+                legacy_args = tool_call_data.get('args')
+                arguments = dict(legacy_args) if isinstance(legacy_args, dict) else {}
+                if not arguments and isinstance(legacy_args, str) and legacy_args.strip():
+                    hint = ""
+                    mgr = getattr(self, 'liugin_manager', None)
+                    if mgr is not None and hasattr(mgr, 'schema_hint'):
+                        hint = mgr.schema_hint(tool_name)
+                    msg = (f"工具 {tool_name} 需要结构化参数 arguments(JSON 对象)，"
+                           f"收到字符串 args: {legacy_args[:80]!r}。"
+                           f"请改用 arguments 字段传对象。")
+                    if hint:
+                        msg += f"\n{hint}"
+                    return {"result": msg, "success": False}
 
             # ── 安全检查 ──
             safety = get_safety()
-            allowed, msg = safety.check(tool_name, str(args))
+            allowed, msg = safety.check(tool_name, json.dumps(arguments, ensure_ascii=False))
             if not allowed:
                 return {"result": f" 已取消: {msg}"}
 
             if UNIFIED_TOOL_MANAGER_AVAILABLE and hasattr(self.liugin_manager, 'execute'):
-                if arguments and isinstance(arguments, dict):
-                    result = self.liugin_manager.execute(tool_name, args, **arguments)
-                else:
-                    result = self.liugin_manager.execute(tool_name, args)
+                result = self.liugin_manager.execute(tool_name, arguments)
                 # execute() 返回 ToolResult，必须归一成 dict——
                 # 否则上层 result.get('result') 会报
                 # "'ToolResult' object has no attribute 'get'"
@@ -115,7 +130,7 @@ class ToolMixin:
             for tool in self.liugin_manager.tools:
                 if tool['name'] == tool_name:
                     try:
-                        return normalize_tool_dict(tool['handler'](args))
+                        return normalize_tool_dict(tool['handler'](arguments))
                     except Exception as e:
                         return {"result": f"工具执行错误: {e}", "success": False}
 
@@ -208,6 +223,18 @@ class ToolMixin:
         """执行单个工具（零等待，执行前非阻塞检测 ESC 取消）"""
         tool_name = tool_data.get('tool', '未知工具')
         tool_args = tool_data.get('args', '')
+        # 有些模型会把 args 写成 JSON 对象/数组而不是字符串：统一序列化成字符串，
+        # 否则后面 len()/split() 会直接抛异常，表现为"工具没执行"
+        if isinstance(tool_args, (dict, list)):
+            try:
+                import json as _json
+                tool_args = _json.dumps(tool_args, ensure_ascii=False)
+            except Exception:
+                tool_args = str(tool_args)
+        elif tool_args is None:
+            tool_args = ""
+        else:
+            tool_args = str(tool_args)
         if len(tool_args) > 30:
             tool_args_display = tool_args[:27] + "..."
         else:

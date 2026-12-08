@@ -5,36 +5,82 @@
 
 import os
 from colorama import Fore, Style
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """前端测试验证插件 - 自动化测试Web界面"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "frontend_tester"
+        self.description = "前端测试验证工具 - HTML 语法验证、CSS 兼容性检查、JS 语法检查、浏览器预览"
+        self.tags = ["前端", "html", "css", "js", "测试", "验证", "预览", "frontend"]
         self.usage = """前端测试工具使用方法：
 
-JSON格式示例：
-{"action": "use_tool", "tool": "frontend_tester", "args": "validate index.html"} - 验证HTML文件
-{"action": "use_tool", "tool": "frontend_tester", "args": "test style.css"} - 测试CSS文件
-{"action": "use_tool", "tool": "frontend_tester", "args": "check app.js"} - 检查JS文件
-{"action": "use_tool", "tool": "frontend_tester", "args": "preview index.html"} - 在浏览器中预览
-{"action": "use_tool", "tool": "frontend_tester", "args": "analyze project"} - 分析整个项目
+参数:
+  operation  validate / test / check / preview / analyze
+  target     目标文件或项目路径
 
-功能说明：
-- validate <HTML文件路径> - 验证HTML文件的语法和结构
-- test <CSS文件路径> - 测试CSS文件的样式和兼容性
-- check <JS文件路径> - 检查JS文件的语法和潜在问题
-- preview <HTML文件路径> - 在默认浏览器中打开预览
-- analyze <项目路径> - 分析整个前端项目的结构和问题
+示例:
+  {"operation": "validate", "target": "index.html"}
+  {"operation": "test", "target": "style.css"}
+  {"operation": "check", "target": "app.js"}
+  {"operation": "preview", "target": "index.html"}
+  {"operation": "analyze", "target": "."}"""
 
-支持的检查项：
- HTML语法验证
- CSS语法和兼容性检查
- JavaScript语法检查
- 响应式设计检查
- 可访问性检查
- 性能优化建议"""
-        self.cli = None
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["validate", "test", "check", "preview", "analyze"],
+                    "description": (
+                        "validate=验证HTML / test=检查CSS / check=检查JS / "
+                        "preview=浏览器预览 / analyze=分析整个项目"
+                    )
+                },
+                "target": {
+                    "type": "string",
+                    "description": "目标文件路径（analyze 时为项目目录）"
+                }
+            },
+            "required": ["operation", "target"]
+        }
+
+    _OP_ALIASES = {"lint": "check", "html": "validate", "css": "test", "js": "check"}
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            operation = self._OP_ALIASES.get(operation, operation)
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            target = str(kwargs.get("target", "") or "").strip()
+            if not target:
+                return SkillResult(success=False, error="缺少参数: target（文件或项目路径）")
+
+            handlers = {
+                "validate": self._validate_html,
+                "test": self._test_css,
+                "check": self._check_js,
+                "preview": self._preview_in_browser,
+                "analyze": self._analyze_project,
+            }
+
+            handler = handlers.get(operation)
+            if not handler:
+                return SkillResult(
+                    success=False,
+                    error=f"不支持的操作 '{operation}'。支持: {', '.join(handlers.keys())}"
+                )
+            return self._wrap(handler(target))
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"前端测试错误: {e}")
 
     def set_cli(self, cli):
         """设置CLI实例引用"""
@@ -44,95 +90,7 @@ JSON格式示例：
         self.cli.register_liugin_command('frontend', self.command_handler)
 
     def command_handler(self, args):
-        """处理 /ftest 或 /frontend 命令"""
-        return self.handle(args)
-
-    def get_tool_info(self):
-        return {
-            "name": "frontend_tester",
-            "description": "前端测试验证工具，支持HTML/CSS/JS自动化测试和UI验证，包括语法检查、响应式设计、可访问性检查等",
-            "keywords": ["前端", "测试", "HTML", "CSS", "JavaScript", "UI", "验证", "preview", "validate", "frontend", "test"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "frontend_tester",
-            "description": "前端测试验证工具，支持HTML/CSS/JS自动化测试",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["validate", "lint", "test"],
-                        "description": "操作类型"
-                    },
-                    "target": {
-                        "type": "string",
-                        "description": "目标文件路径"
-                    }
-                },
-                "required": ["operation", "target"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        target = arguments.get("target", "")
-        return f"{op} {target}"
-
-    def handle(self, args):
-        """处理前端测试请求"""
-        try:
-            parts = args.strip().split(maxsplit=1)
-            if not parts:
-                return "错误：请提供操作类型和参数。使用 'frontend_tester help' 查看帮助"
-
-            operation = parts[0].lower()
-
-            if operation == "help":
-                return self.usage
-
-            elif operation == "validate":
-                # 验证HTML文件
-                if len(parts) < 2:
-                    return "错误：请提供HTML文件路径。格式: validate <HTML文件路径>"
-                file_path = parts[1]
-                return self._validate_html(file_path)
-
-            elif operation == "test":
-                # 测试CSS文件
-                if len(parts) < 2:
-                    return "错误：请提供CSS文件路径。格式: test <CSS文件路径>"
-                file_path = parts[1]
-                return self._test_css(file_path)
-
-            elif operation == "check":
-                # 检查JS文件
-                if len(parts) < 2:
-                    return "错误：请提供JS文件路径。格式: check <JS文件路径>"
-                file_path = parts[1]
-                return self._check_js(file_path)
-
-            elif operation == "preview":
-                # 在浏览器中预览
-                if len(parts) < 2:
-                    return "错误：请提供HTML文件路径。格式: preview <HTML文件路径>"
-                file_path = parts[1]
-                return self._preview_in_browser(file_path)
-
-            elif operation == "analyze":
-                # 分析整个项目
-                if len(parts) < 2:
-                    return "错误：请提供项目路径。格式: analyze <项目路径>"
-                project_path = parts[1]
-                return self._analyze_project(project_path)
-
-            else:
-                return f"错误：不支持的操作 '{operation}'。支持的操作有: validate, test, check, preview, analyze, help"
-
-        except Exception as e:
-            return f"前端测试操作错误: {str(e)}"
+        return self._cmd(args, ["operation", "target"])
 
     def _validate_html(self, file_path):
         """验证HTML文件"""

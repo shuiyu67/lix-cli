@@ -1,6 +1,8 @@
 """
 记忆系统插件 — 包装 xcli_core/memory.py 中的 MemoryManager
 使 AI 可以通过工具接口读写日记、搜索记忆、管理聊天记录
+
+协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
 """
 import os
 import sys
@@ -11,109 +13,140 @@ project_root = os.path.dirname(current_dir)
 sys.path.insert(0, project_root)
 
 from xcli_core.memory import MemoryManager
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """持久化记忆系统 — AI 可写日记、搜索记忆、管理聊天记录"""
 
     def __init__(self):
-        self.cli = None
+        super().__init__()
+        self.name = "memory"
+        self.description = (
+            "持久化记忆系统 — AI 可写日记、记录长期记忆、搜索历史对话和日记。支持自动压缩上下文。"
+        )
+        self.tags = ["记忆", "memory", "日记", "diary", "搜索", "search", "历史", "history",
+                     "remember", "聊天记录", "chat", "上下文", "context", "压缩", "compress"]
+        self.usage = """memory 用法：
+{"action": "diary", "content": "今天完成了API对接"}   - 写当日日记
+{"action": "diary_ai", "content": "观察到用户偏好深色主题"} - AI 观察日记
+{"action": "remember", "content": "用户偏好深色主题"}  - 记到长期记忆
+{"action": "search", "content": "定时任务"}            - 全局搜索
+{"action": "context"}                                  - 查看记忆上下文
+{"action": "diary_list"}                               - 列出日记
+{"action": "diary_read", "date": "2026-04-27"}         - 读取日记
+{"action": "chat_list"}                                - 列出聊天记录
+{"action": "chat_search", "content": "关键词"}         - 搜索聊天记录
+{"action": "memory_read"}                              - 读取 MEMORY.md"""
         self.memory = None
-        self.usage = """持久化记忆系统工具
 
-操作:
-  diary <内容>                    - 写当日日记
-  diary_ai <内容>                 - AI 写观察日记（标记为 AI 观察）
-  remember <内容>                 - 记录到长期记忆 (MEMORY.md)
-  search <关键词>                 - 全局搜索（日记+记忆+聊天记录）
-  context                         - 查看当前注入的记忆上下文
-  diary_list                      - 列出所有日记文件
-  diary_read <日期>               - 读取指定日期的日记（如 2026-04-27）
-  chat_list                       - 列出最近的聊天记录
-  chat_search <关键词>            - 在聊天记录中搜索
-  memory_read                     - 读取 MEMORY.md 长期记忆
-  memory_write <内容>             - 写入 MEMORY.md（追加）
-
-JSON 格式示例:
-  {"action": "use_tool", "tool": "memory_plugin", "args": "diary 今天完成了API对接"}
-  {"action": "use_tool", "tool": "memory_plugin", "args": "search 定时任务"}
-  {"action": "use_tool", "tool": "memory_plugin", "args": "remember 用户偏好深色主题"}
-"""
-
-    def set_cli(self, cli):
-        self.cli = cli
-        # 初始化 MemoryManager
-        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.memory = MemoryManager(project_dir)
-        # 挂载到 cli 实例上，让 cli_core.py 能访问
-        cli.memory_manager = self.memory
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "memory_plugin",
-            "description": "持久化记忆系统 — AI 可写日记、记录长期记忆、搜索历史对话和日记。支持自动压缩上下文。",
-            "keywords": ["记忆", "memory", "日记", "diary", "搜索", "search", "历史", "history",
-                         "remember", "聊天记录", "chat", "上下文", "context", "压缩", "compress"],
-            "usage": self.usage
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["diary", "diary_ai", "remember", "search", "context",
+                             "diary_list", "diary_read", "chat_list", "chat_search",
+                             "memory_read", "memory_write"],
+                    "description": (
+                        "操作类型: diary(写日记) / diary_ai(AI观察日记) / remember(长期记忆) / "
+                        "search(全局搜索) / context(记忆上下文) / diary_list(列日记) / "
+                        "diary_read(读日记) / chat_list(列聊天) / chat_search(搜聊天) / "
+                        "memory_read(读MEMORY.md) / memory_write(写MEMORY.md)"
+                    )
+                },
+                "content": {
+                    "type": "string",
+                    "description": "内容或关键词（diary/diary_ai/remember/search/chat_search/memory_write 需要）"
+                },
+                "date": {
+                    "type": "string",
+                    "description": "日期，格式 YYYY-MM-DD（diary_read 需要）"
+                }
+            },
+            "required": ["action"]
         }
 
-    def handle(self, args: str) -> str:
+    def set_cli(self, cli):
+        super().set_cli(cli)
+        if cli is None:
+            return
+        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.memory = MemoryManager(project_dir)
+        # 聊天记录目录跟随当前工作区（会话历史按工作目录隔离）
+        chat_dir = getattr(cli, "chat_history_dir", None)
+        if chat_dir:
+            self.memory.chat_dir = chat_dir
+            os.makedirs(chat_dir, exist_ok=True)
+        cli.memory_manager = self.memory
+
+    def execute(self, **kwargs) -> SkillResult:
         if not self.memory:
-            return "错误：记忆系统未初始化"
+            return SkillResult(success=False, error="记忆系统未初始化")
 
-        if not args or not args.strip():
-            return self._help()
+        action = (kwargs.get("action") or "").strip().lower()
+        content = (kwargs.get("content") or "").strip()
+        date_str = (kwargs.get("date") or "").strip()
 
-        parts = args.strip().split(None, 1)
-        action = parts[0].lower()
-        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not action:
+            return SkillResult(success=False, error="缺少参数: action")
 
         handlers = {
-            "diary": self._diary,
-            "diary_ai": self._diary_ai,
-            "remember": self._remember,
-            "search": self._search,
+            "diary": lambda: self._diary(content),
+            "diary_ai": lambda: self._diary_ai(content),
+            "remember": lambda: self._remember(content),
+            "search": lambda: self._search(content),
             "context": self._context,
             "diary_list": self._diary_list,
-            "diary_read": self._diary_read,
+            "diary_read": lambda: self._diary_read(date_str or content),
             "chat_list": self._chat_list,
-            "chat_search": self._chat_search,
+            "chat_search": lambda: self._chat_search(content),
             "memory_read": self._memory_read,
-            "memory_write": self._memory_write,
-            "help": lambda _: self._help(),
+            "memory_write": lambda: self._memory_write(content),
         }
 
         handler = handlers.get(action)
         if not handler:
-            return f"未知操作: {action}\n" + self._help()
+            return SkillResult(
+                success=False,
+                error=f"未知操作: {action}。可用: {', '.join(handlers.keys())}"
+            )
 
-        return handler(rest)
+        try:
+            message = handler()
+            return SkillResult(success=True, message=message)
+        except Exception as e:
+            return SkillResult(success=False, error=f"记忆操作失败: {e}")
+
+    # ── 各操作实现（返回字符串）──
 
     def _diary(self, content: str) -> str:
         if not content:
-            return "错误：请提供日记内容\n用法: diary <内容>"
+            return "请提供日记内容"
         self.memory.write_diary(content)
-        return f" 日记已写入 {self.memory._today_file()}"
+        return f"日记已写入 {self.memory._today_file()}"
 
     def _diary_ai(self, content: str) -> str:
         if not content:
-            return "错误：请提供 AI 观察内容\n用法: diary_ai <内容>"
+            return "请提供 AI 观察内容"
         self.memory.write_ai_diary(content)
-        return f" AI 观察日记已写入"
+        return "AI 观察日记已写入"
 
     def _remember(self, content: str) -> str:
         if not content:
-            return "错误：请提供要记住的内容\n用法: remember <内容>"
+            return "请提供要记住的内容"
         self.memory.append_memory("备忘", f"- {content}")
-        return f" 已记录到 MEMORY.md 长期记忆"
+        return "已记录到 MEMORY.md 长期记忆"
 
     def _search(self, keyword: str) -> str:
         if not keyword:
-            return "错误：请提供搜索关键词\n用法: search <关键词>"
+            return "请提供搜索关键词"
         results = self.memory.search_memory(keyword)
         if not results:
-            return f" 未找到与 '{keyword}' 相关的记忆"
-        lines = [f" 搜索 '{keyword}' 的结果 ({len(results)} 条):"]
+            return f"未找到与 '{keyword}' 相关的记忆"
+        lines = [f"搜索 '{keyword}' 的结果 ({len(results)} 条):"]
         for r in results:
             source = r.get("source", "")
             snippet = r.get("snippet", "")
@@ -124,62 +157,48 @@ JSON 格式示例:
             lines.append(f"   {source}{line_info}: {prefix}{snippet}")
         return "\n".join(lines)
 
-    def _context(self, _: str) -> str:
+    def _context(self) -> str:
         ctx = self.memory.build_memory_context()
-        return ctx if ctx else " 当前没有记忆上下文"
+        return ctx if ctx else "当前没有记忆上下文"
 
-    def _diary_list(self, _: str) -> str:
+    def _diary_list(self) -> str:
         files = self.memory.list_diary_files()
         if not files:
-            return " 还没有日记文件"
-        return " 日记文件:\n" + "\n".join(f"   {f}" for f in files[:20])
+            return "还没有日记文件"
+        return "日记文件:\n" + "\n".join(f"   {f}" for f in files[:20])
 
     def _diary_read(self, date_str: str) -> str:
         if not date_str:
-            return "错误：请提供日期\n用法: diary_read <日期，如 2026-04-27>"
+            return "请提供日期，格式 YYYY-MM-DD"
         content = self.memory.load_diary(date_str)
-        return content if content else f" 没有找到 {date_str} 的日记"
+        return content if content else f"没有找到 {date_str} 的日记"
 
-    def _chat_list(self, _: str) -> str:
+    def _chat_list(self) -> str:
         chats = self.memory.list_chats()
         if not chats:
-            return " 没有保存的聊天记录"
-        lines = [" 最近的聊天记录:"]
+            return "没有保存的聊天记录"
+        lines = ["最近的聊天记录:"]
         for c in chats:
             lines.append(f"   {c['name']} ({c['time']}, {c['size_kb']}KB)")
         return "\n".join(lines)
 
     def _chat_search(self, keyword: str) -> str:
         if not keyword:
-            return "错误：请提供关键词\n用法: chat_search <关键词>"
+            return "请提供关键词"
         results = self.memory.search_chats(keyword)
         if not results:
-            return f" 未在聊天记录中找到 '{keyword}'"
-        lines = [f" 聊天记录搜索 '{keyword}':"]
+            return f"未在聊天记录中找到 '{keyword}'"
+        lines = [f"聊天记录搜索 '{keyword}':"]
         for r in results:
             lines.append(f"   {r['file']} [{r['role']}]: {r['snippet']}")
         return "\n".join(lines)
 
-    def _memory_read(self, _: str) -> str:
+    def _memory_read(self) -> str:
         content = self.memory.load_memory()
-        return content if content else " MEMORY.md 为空"
+        return content if content else "MEMORY.md 为空"
 
     def _memory_write(self, content: str) -> str:
         if not content:
-            return "错误：请提供内容\n用法: memory_write <内容>"
+            return "请提供内容"
         self.memory.append_memory("备忘", f"- {content}")
-        return f" 已写入 MEMORY.md"
-
-    def _help(self) -> str:
-        return """ 记忆系统用法:
-  diary <内容>          - 写当日日记
-  diary_ai <内容>       - AI 写观察日记
-  remember <内容>       - 记到长期记忆 (MEMORY.md)
-  search <关键词>       - 全局搜索记忆
-  context               - 查看记忆上下文
-  diary_list            - 列出日记
-  diary_read <日期>     - 读取日记
-  chat_list             - 列出聊天记录
-  chat_search <关键词>  - 搜索聊天记录
-  memory_read           - 读取 MEMORY.md
-  memory_write <内容>   - 写入 MEMORY.md"""
+        return "已写入 MEMORY.md"

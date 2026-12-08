@@ -114,8 +114,10 @@ async def run():
         ta = app.query_one("#user-input")
         sidebar = app.query_one("#sidebar")
         statusbar = app.query_one("#status-bar")
+        hero = app.query_one("#home-hero")
         assert chat is not None and ta is not None and sidebar is not None
-        assert len(chat.children) > 0, "欢迎界面应已渲染"
+        hero_text = _txt(hero)
+        assert len(hero_text.strip()) > 0, "Home hero（iflow 风格启动屏）应已渲染"
 
         # 2) 模拟输入并发送一轮
         ta.text = "帮我看下 core/app.py 有没有内存泄漏"
@@ -130,36 +132,34 @@ async def run():
 
         # 3) 渲染结果断言（DOM 含全部气泡，不受滚动视口影响）
         rendered = "\n".join(_txt(w) for w in chat.children)
+        status_txt = "\n".join(_txt(w) for w in statusbar.children)
         checks = {
-            "欢迎框 v8.1": "v8.1" in rendered or "8.1" in rendered,
+            "Home hero 版本号": "版本号" in hero_text,
+            "Home hero 问候": "今天想做点什么" in hero_text,
+            "Home hero 字标": "██" in hero_text,
             "用户消息": "core/app.py" in rendered,
-            "工具成功": "OK 工具" in rendered,
-            "工具失败": "X 工具" in rendered or "错误" in rendered,
+            "工具成功": "OK 工具" in rendered or "⚙ ✓" in rendered,
+            "工具失败": "X 工具" in rendered or "错误" in rendered or "⚙ ✗" in rendered,
             "助手回复": "已修复" in rendered,
-            "状态栏就绪": "就绪" in _txt(statusbar),
-            "token 进度条": "47000/64000" in _txt(statusbar),
+            "状态栏有模型": "openai" in status_txt,
+            "状态栏有 cwd": "cwd:" in status_txt,
         }
         for k, ok in checks.items():
             print(f"[{'PASS' if ok else 'FAIL'}] {k}")
 
-        # 3.5) 顶栏 (opencode 风格)
-        hdr = app.query_one("#tui-header")
-        hdr_txt = _txt(hdr)
-        checks["顶栏渲染"] = "Lix" in hdr_txt and len(hdr_txt) > 5
-        print(f"[{'PASS' if checks['顶栏渲染'] else 'FAIL'}] 顶栏: {hdr_txt!r}")
-
-        # 3.6) 侧栏标签页
-        tabs = app.query_one("#sidebar-tabs")
-        checks["侧栏标签"] = len(tabs.children) == 4
-        print(f"[{'PASS' if checks['侧栏标签'] else 'FAIL'}] 侧栏标签数: {len(tabs.children)}")
+        # 3.6) 侧栏（默认隐藏，F1 显式呼出）
+        sidebar_children = len(sidebar.children)
+        checks["侧栏DOM"] = sidebar_children >= 1
+        print(f"[{'PASS' if checks['侧栏DOM'] else 'FAIL'}] 侧栏子节点数: {sidebar_children}")
 
         # 3.7) 文件树 + 会话列表面板
         file_panel = app.query_one("#panel-files")
         session_panel = app.query_one("#panel-sessions")
         status_panel = app.query_one("#panel-status")
-        checks["文件树面板"] = len(file_panel.children) > 1
+        # 面板采用「单件 Static 原地 update」策略防消息泵堵塞，故按内容而非子节点数断言
+        checks["文件树面板"] = len("\n".join(_txt(w) for w in file_panel.walk_children()).strip()) > 0
         checks["会话面板"] = len(session_panel.children) >= 0
-        checks["状态面板"] = len(status_panel.children) >= 2
+        checks["状态面板"] = len("\n".join(_txt(w) for w in status_panel.walk_children()).strip()) > 0
         print(f"[{'PASS' if checks['文件树面板'] else 'FAIL'}] 文件树 ({len(file_panel.children)} children)")
         print(f"[{'PASS' if checks['会话面板'] or True else 'FAIL'}] 会话 ({len(session_panel.children)} children)")
         print(f"[{'PASS' if checks['状态面板'] else 'FAIL'}] 状态 ({len(status_panel.children)} children)")
@@ -172,10 +172,10 @@ async def run():
             if not app.is_generating:
                 break
         await pilot.pause(0.2)
-        status_txt_plan = _txt(app.query_one("#status-bar"))
+        status_txt_plan = "\n".join(_txt(w) for w in app.query_one("#status-bar").children)
         status_panel_plan = app.query_one("#panel-status")
         sidebar_txt_plan = "\n".join(_txt(w) for w in status_panel_plan.children)
-        checks["PLAN 状态栏"] = "PLAN" in status_txt_plan
+        checks["PLAN 状态栏"] = ("PLAN" in status_txt_plan) or ("计划模式" in status_txt_plan)
         checks["PLAN 侧栏"] = "PLAN" in sidebar_txt_plan
         print(f"[{'PASS' if checks['PLAN 状态栏'] else 'FAIL'}] PLAN 状态栏: {status_txt_plan!r}")
         print(f"[{'PASS' if checks['PLAN 侧栏'] or True else 'FAIL'}] PLAN 侧栏: {sidebar_txt_plan!r}")

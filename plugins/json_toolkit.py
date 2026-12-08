@@ -9,82 +9,77 @@ import re
 from typing import List
 
 
-class Liugin:
-    """JSON 工具箱 - 格式化/校验/查询/转换"""
+from skills.base import LiuginSkill, SkillResult
+
+
+class Liugin(LiuginSkill):
+    """JSON 工具箱 - 格式化/校验/查询/转换
+
+    协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
+    """
 
     def __init__(self):
-        self.usage = """JSON 工具箱
+        super().__init__()
+        self.name = "json_toolkit"
+        self.description = "JSON 工具箱 - 格式化、压缩、校验、路径查询、键提取、差异比较、转换"
+        self.tags = ["json", "格式化", "校验", "查询", "格式", "转换", "美化", "压缩", "validate", "format"]
+        self.usage = """json_toolkit 用法：
+{"operation": "format", "input": "data.json"}
+{"operation": "validate", "input": "{\\"name\\": \\"test\\"}"}
+{"operation": "query", "input": "config.json", "path": "database.host"}
+{"operation": "diff", "input": "a.json", "input2": "b.json"}
+{"operation": "sample", "input": "data.json", "count": 5}"""
 
-操作:
-  format <文件或JSON>             - 美化 JSON（自动缩进）
-  minify <文件或JSON>             - 压缩 JSON（去除空白）
-  validate <文件或JSON>           - 校验 JSON 是否合法
-  query <文件或JSON> <路径>       - 按路径查询值（如 users[0].name）
-  keys <文件或JSON>               - 列出所有键（扁平化）
-  diff <文件1> <文件2>            - 比较两个 JSON 的差异
-  to_csv <文件或JSON>             - 将 JSON 数组转为 CSV
-  merge <文件1> <文件2>           - 合并两个 JSON 对象
-  sample <文件或JSON> [-n 数量]   - 从数组中随机采样
-  schema <文件或JSON>             - 推断 JSON Schema
-
-示例:
-  json_toolkit format data.json
-  json_toolkit validate '{"name": "test"}'
-  json_toolkit query config.json "database.host"
-  json_toolkit keys data.json
-  json_toolkit diff a.json b.json
-"""
-        self.cli = None
-
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "json_toolkit",
-            "description": "JSON 工具箱 - 格式化、压缩、校验、路径查询、键提取、差异比较、转换",
-            "keywords": ["json", "格式化", "校验", "查询", "格式", "转换", "美化", "压缩", "validate", "format"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "json_toolkit",
-            "description": "JSON 工具箱，支持格式化、压缩、校验、路径查询、键提取、差异比较",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["format", "minify", "validate", "query", "keys",
-                                 "diff", "to_csv", "merge", "sample", "schema"],
-                        "description": "操作类型"
-                    },
-                    "input": {"type": "string", "description": "JSON 字符串或文件路径"},
-                    "path": {"type": "string", "description": "查询路径（query 操作用）"},
-                    "input2": {"type": "string", "description": "第二个 JSON 输入（diff/merge 用）"},
-                    "count": {"type": "integer", "description": "采样数量（sample 操作用）"}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["format", "minify", "validate", "query", "keys",
+                             "diff", "to_csv", "merge", "sample", "schema"],
+                    "description": (
+                        "format=美化 / minify=压缩 / validate=校验 / query=路径查询 / "
+                        "keys=列键 / diff=比较 / to_csv=转CSV / merge=合并 / "
+                        "sample=采样 / schema=推断Schema"
+                    )
                 },
-                "required": ["operation", "input"]
-            }
+                "input": {"type": "string", "description": "JSON 字符串或文件路径"},
+                "path": {"type": "string", "description": "查询路径，如 users[0].name（query 用）"},
+                "input2": {"type": "string", "description": "第二个 JSON（diff/merge 用）"},
+                "count": {"type": "integer", "description": "采样数量（sample 用）"}
+            },
+            "required": ["operation", "input"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        inp = arguments.get("input", "")
-        path = arguments.get("path", "")
-        parts = [op, inp]
-        if path:
-            parts.append(path)
-        return " ".join(parts)
-
-    def handle(self, args: str) -> str:
+    def execute(self, **kwargs) -> SkillResult:
         try:
-            parts = self._parse_args(args)
-            if not parts:
-                return "错误：请提供操作类型"
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
 
-            operation = parts[0].lower()
+            inp = kwargs.get("input")
+            if inp is None or inp == "":
+                return SkillResult(success=False, error="缺少参数: input（JSON 字符串或文件路径）")
+
+            path = kwargs.get("path")
+            input2 = kwargs.get("input2")
+            count = kwargs.get("count")
+
+            parts: List[str] = [str(inp)]
+            if operation == "query":
+                if not path:
+                    return SkillResult(success=False, error="query 需要 path 参数")
+                parts.append(str(path))
+            elif operation in ("diff", "merge"):
+                if not input2:
+                    return SkillResult(success=False, error=f"{operation} 需要 input2 参数")
+                parts.append(str(input2))
+            elif operation == "sample":
+                if count:
+                    parts += ["-n", str(count)]
+
             handlers = {
                 "format": self._op_format,
                 "minify": self._op_minify,
@@ -100,11 +95,14 @@ class Liugin:
 
             handler = handlers.get(operation)
             if not handler:
-                return f"错误：不支持的操作 '{operation}'\n支持: {', '.join(handlers.keys())}"
-            return handler(parts[1:])
+                return SkillResult(
+                    success=False,
+                    error=f"不支持的操作 '{operation}'。支持: {', '.join(handlers.keys())}"
+                )
+            return self._wrap(handler(parts))
 
         except Exception as e:
-            return f"JSON 工具错误: {str(e)}"
+            return SkillResult(success=False, error=f"JSON 工具错误: {e}")
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

@@ -32,23 +32,25 @@ def cli():
 class TestParseRobustness:
     def test_loads_json_tolerates_backslash_path(self, cli):
         # 模型常把 Windows 路径写成单反斜杠 → 非法 JSON 转义
-        raw = r'{"action": "use_tool", "tool": "code_editor", "args": "create C:\Users\me\demo.py print(1)"}'
+        raw = (r'{"action": "use_tool", "tool": "code_editor", "arguments": '
+               r'{"operation": "create", "path": "C:\Users\me\demo.py", "content": "print(1)"}}')
         data = cli._loads_json(raw)
         assert data["action"] == "use_tool"
         assert data["tool"] == "code_editor"
         # 修复后应是合法的单反斜杠路径
-        assert data["args"] == r"create C:\Users\me\demo.py print(1)"
+        assert data["arguments"]["path"] == r"C:\Users\me\demo.py"
 
     def test_parse_mixed_extracts_use_tool_with_backslash(self, cli):
         resp = (
             '好的，我来创建文件。\n'
-            r'{"action": "use_tool", "tool": "code_editor", "args": "create C:\Users\me\demo.py print(1)"}'
+            r'{"action": "use_tool", "tool": "code_editor", "arguments": '
+            r'{"operation": "create", "path": "C:\Users\me\demo.py", "content": "print(1)"}}'
         )
         text, data = cli._parse_mixed_response(resp)
         assert isinstance(data, dict)
         assert data["action"] == "use_tool"
         assert data["tool"] == "code_editor"
-        assert r"C:\Users\me\demo.py" in data["args"]
+        assert r"C:\Users\me\demo.py" in data["arguments"]["path"]
 
     def test_parse_mixed_plain_text_no_action(self, cli):
         text, data = cli._parse_mixed_response("今天天气不错")
@@ -119,12 +121,17 @@ class FakeEngine:
         if self.calls == 1:
             return ('好的，我来创建文件。\n'
                     '{"action": "use_tool", "tool": "code_editor", '
-                    '"args": "create %s print(1)"}' % self._fp)
+                    '"arguments": {"operation": "create", "path": %s, "content": "print(1)"}}'
+                    % __import__("json").dumps(self._fp))
         return "已完成。"
 
 
 class TestEndToEndDispatch:
-    def test_use_tool_dispatched_without_fc(self):
+    def test_use_tool_json_still_dispatches(self):
+        """兼容层现状：非 FC 响应里的 use_tool JSON 仍会被分发执行。
+
+        （纯 FC 只改了提示词与追问文案；执行路径保持一致，避免破坏未声明 FC 的模型。）
+        """
         from xcli_core.cli_core import AICLI
         from xcli_core.safety import get_safety, MODE_UNRESTRICTED
 
@@ -142,5 +149,5 @@ class TestEndToEndDispatch:
 
         assert all(t is None for t in engine.tools_seen), "引擎不应收到任何 FC tools"
         assert engine.calls >= 2, "至少应有：首轮JSON + 工具结果续轮"
-        assert os.path.exists(fp), "code_editor 应被按名分发执行并创建文件"
+        assert os.path.exists(fp), "兼容路径仍按名分发执行并创建文件"
         assert "print(1)" in open(fp, encoding="utf-8").read()

@@ -4,6 +4,185 @@
 
 ---
 
+## 未发布 — TUI 对齐 iFlow CLI & Diff 显示进 TUI
+
+### 改为纯 FC（function calling）模式
+
+- 系统提示词删掉全部 JSON 协议教学：`{"action":"use_tool",...}` 格式、强制 tool_search 规则、
+  参数格式速查表、continue 格式 —— 提示词从约 2.2k 字降到 1239 字，降幅约 44%
+- 工具调用只走 OpenAI function calling（`tools` + `tool_choice=auto`）；
+  追问文案也从"输出 JSON 指令"改成"使用工具（function calling）"
+- 引擎不支持 FC 时，系统提示追加一段明确说明（工具无法自动执行，不要输出 JSON 冒充执行），
+  不再静默降级
+- **保留兼容执行路径**：非 FC 响应里如果仍出现 `use_tool` JSON，`_dispatch_*` 照旧分发执行。
+  这样没声明 FC 的模型不会突然失去工具能力（测试 `test_pure_json.py` 锁住这条）
+
+### 修复：模型「只说不做」（描述了计划却不调用工具）
+
+- 根因：纯 JSON 指令这条路上，模型若只回一段"我先用 code_editor 看一下…"而没有 JSON，
+  `_dispatch_round` 直接 `break`，这一轮就结束了，工具一次都没执行
+- 新增「只说不做」检测 `_should_nudge()`：正文出现具体工具名 + 动作词（调用/执行/查看/看一下…）
+  且不是在汇报结果、也不是以问句结尾时，判定为"只描述没动手"
+- 命中后追问**一次**（`_nudge_prompt`）要求立刻输出 JSON 指令；每轮对话最多催一次，计入 `max_loops`
+- 顺带修：`_execute_single_tool` 对 `args` 是 dict/list 的情况做序列化。
+  之前模型把 args 写成对象时 `len(tool_args)` 直接抛异常，表现同样是"工具没执行"
+- 新增 `tests/test_nudge.py` 三条断言：检测命中/不命中六种措辞、追问后工具真的执行、
+  普通问答不会被误催
+
+### 流式输出（SSE）
+
+
+- `ModelConnection.generate_response` 新增流式分支：TUI 注入 `stream_callback` 后走
+  `requests.post(stream=True)` + SSE 解析，逐段回调；未注入时行为不变
+- TUI 侧每段增量贴进一个**实时气泡**并自动滚到底；流结束后撤掉实时气泡，交给正式渲染
+  （保留 markdown / 代码块格式），避免内容重复
+- 流式里若出现 `tool_calls`：通过 `on_delta(None)` 通知丢弃已流出的正文，仍按原 FC 结构返回，
+  工具调用逻辑零改动
+- 流式请求失败（非 200 / 网络异常）自动降级为原来的一次性请求，不影响可用性
+- 实测（真 chunked SSE 服务）：增量到达时刻 `0.01s / 0.41s / 0.81s / 1.21s`，与发送间隔 0.4s 吻合；
+  终端抓屏中途只显示前半句、结束补全
+- 新增 `tests/test_streaming.py` 三条断言：真增量（到达跨度 ≥ 0.2s）、FC 丢弃信号、失败降级
+
+### 固定协作规则（施工方模式）
+
+
+- 新增 `xcli_core/prompts.py::AGENT_RULES`：不猜 / 不吹 / 不超范围三条铁律，
+  四步流程（复述 → 计划 → 施工 → 验收），输出约定与禁止清单
+- `_build_system_prompt` 把它拼在**系统提示最前面**，优先级高于工具说明；
+  CLI 与 TUI 共用同一份，改提示词不用碰 cli_core
+- 新增 `tests/test_prompts.py` 三条断言：规则存在、排在最前、带插件提示词时仍排最前且只出现一次
+
+### 模型配置重构为 harness 式四步流程
+
+- **新增「测试连接」环节**：`xcli_core/model_registry.test_model_connection(entry)`
+  先 `GET {base_url}/models` 验证地址与鉴权并取回模型清单，再用 `max_tokens=1`
+  真发一次 `chat/completions`。**只有真实出字才算连通**，避免「`/models` 通但模型名写错」
+- `/model add` 改为四步：**填参数 → 测连 → 确认 → 保存**（CLI 与 TUI 同一套语义）：
+  - CLI：测连失败可选 `r` 重填 / `e` 仍然保存 / `n` 放弃
+  - TUI：逐项提问（1/6…6/6），后台线程测连不阻塞界面；失败时回车不会误存，
+    必须显式 `e` 才强制保存
+- 最大输入 / 最大输出可回车取默认（32768 / 4096），不再强制手打
+- 新增 `/model test [名称]` 重测已存模型；`/model` 列出 `▸当前 + 模型名 @ base_url + 限额 + 能力`；
+  `/model rm <名称>` 删除
+- 测连结果统一输出：✓ 连通 + 延迟 + `chat/completions 200`、`/models` 可用模型数、
+  是否包含目标模型；失败附 HTTP 状态与错误摘要
+- 测试同步：`tests/test_model_registry.py` 补「测连通过才保存」「测连失败并放弃不写入」两条断言
+
+### TUI 观感（按 iFlow CLI 0.5.19 实机抓屏重建）
+
+- 用 ConPTY 真跑 iflow（80 / 120 / 160 三档）逐格解 ANSI 取色，按实测尺寸重写 Home 屏：
+  Catppuccin Mocha 四色（`#6c7086` / `#89b4fa` / `#cba6f7` / `#f9e2af`）、**不刷背景**（`ansi_default`）、
+  内容顶对齐、信息框与分隔线宽度 = 终端宽 × 95%、`>` 提示符为 mauve、
+  状态栏两行（`模型 上下文剩余 N% | 模式 (shift + tab / alt + m 切换)` + `cwd: …`）
+- 首页字标改为自绘 LIX（ANSI Shadow 体，6 行 × 19 列）。iflow 原图是 63 列品牌字，不照抄
+- 侧栏默认隐藏（F1 呼出），保持 iflow 的单列观感
+
+### TUI 功能（对齐 iFlow）
+
+- **斜杠命令内联菜单**：名称列 + 固定第 47 列描述 + `▼` + `(i/N)`；`↑↓` 选择、回车 / Tab 确认、
+  Esc 关闭、打字实时过滤、超过 8 条时窗口跟随光标
+- **@ 文件补全**：输入 `@` 列出工程文件（跳过 `.git` / `node_modules` 等，深度 3，上限 60 条），
+  选中后把 `@片段` 替换为相对路径
+- **三模式环**：智能模式 → YOLO模式 → 计划模式，`shift+tab` / `alt+m` 循环切换；
+  YOLO 映射 safety 无限制档，计划映射 PLAN 只读约束，状态栏实时反映
+
+### Diff 显示进 TUI
+
+- 修复：code_editor 的 diff 输出走的是 Rich 标记，TUI 之前按纯文本渲染，屏幕上会直接露出
+  `[white on green]` 方括号；现在对话区解析标记，`+` 行绿底 / `-` 行红底 / `@@` 青色 / 统计行着色
+- 首次运行弹「Diff 显示方式」三选一（弹窗 / 主终端内显示 / 关闭），写入
+  `system.diff_display` + `system.diff_popup_mode`（与 CLI 共用同一份配置），首页即时可见结果
+- 新增 `/diff [popup|inline|off]`：无参时显示当前值并打开选择器
+
+### 修复：模型思考在 TUI 里完全看不到
+
+- 根因：`_process_thinking_content` 用 `print()` 打思考（TUI 里 stdout 归 Textual 管，直接被吞），
+  之后又把 `<think>…</think>` 从回复里**剥掉**，两头都不留痕
+- 现在思考走 `thinking_callback`：TUI 渲染成浅色斜体（`#6c7086`）带 `┆` 侧栏，正文保持正常色；
+  CLI 仍是原来的暗灰 `[思考] …`
+- 同时支持两种来源：正文里的 `<think>…</think>` 标记，以及厂商单独返回的
+  `reasoning_content` / `reasoning` 字段（DeepSeek、讯飞等）
+- 思考过长时只显示前 40 行并标注总行数，避免刷屏
+
+### 模型参数扩展到「能力 + 思考挡位」
+
+
+- **`Ctrl+T` 一键切思考**，三种情况自动降级：
+  ① 模型声明了挡位 → 循环切换并写盘（`low → medium → high → low`）
+  ② 只声明支持思考、没给挡位 → 开关思考（下发 `enable_thinking: false` 时才带字段）
+  ③ 没勾选思考 → 按键无动作，状态栏也不出现思考段
+- 状态栏新增思考段（仅在启用时显示）：`模型 上下文剩余 N% | 思考:medium | 智能模式`
+
+- 模型条目新增四个能力维度：`image_input` / `video_input` / `audio_input` / `thinking`，
+  以及思考的两项：`thinking_levels`（该模型支持哪些挡位）与 `thinking_default`（默认挡位）
+- **思考挡位真的会下发**：`ModelConnection.generate_response` 在 `thinking=真 且 有默认挡位` 时，
+  往请求体塞 OpenAI 兼容的 `reasoning_effort`；关闭或未设挡位时不发，避免给不支持的模型塞未知字段
+  （实测：开思考 → `reasoning_effort: medium`；不开 → 字段不存在）
+- 向导新增第 7 步「能力勾选」卡片：`1` 图片 / `2` 视频 / `3` 音频 / `4` 思考，
+  按编号切换 `○ 关 / ● 开`，可一次输入 `1,3,4`；开了思考再多一步「挡位勾选」
+  （候选 `minimal / low / medium / high`，回车 = 全部候选，第一个作为默认）
+- CLI 添加流程同步：图/视/音三问之后加「支持思考?」，回答是则再问挡位（默认 `low,medium,high`）
+- 新增 `/think [挡位]`：无参弹出挡位选择器，带参直接设定；写回注册表并同步到当前连接
+- `/model` 列表与选择器里每个模型带能力简写：`图 视 音 思(medium)`，一眼看出差别
+
+### 逐条对照 iflow 38 个命令补齐
+
+实测 iflow 全部命令（`/help` 面板 + 逐个执行）后的对齐结果：
+
+| iflow 命令 | Lix 处理 |
+|---|---|
+| `/help` `/about` `/status` `/tools` | 已复刻为分节卡片 / 两列 key-value 卡片 |
+| `/model` | 已复刻（选择器 + 四步添加向导） |
+| `/vim` `/theme`(本机主题) `/diff` `/plan` | 已复刻为选择器 |
+| `/stats` | 新增，输出会话统计卡片 |
+| `/agents` `/mcp` `/skills` `/memory` | 新增，列表卡片；空态给明确提示 |
+| `/log` `/copy` `/export` `/init` | 新增：日志路径 / 复制最近回复 / 导出对话 / 生成 LIX.md |
+| `!命令` | 新增，直接跑 shell 并贴回输出 |
+| `/clear` `/quit` `/resume` `/chat` `/compress` | 原有实现等价 |
+| `/auth` `/bug` `/2025` `/qa` `/demo` `/docs` `/ide` `/update` `/terminal-setup` `/setup-github` `/extensions` `/commands` `/plugin` `/directory` `/editor` `/statusline` `/cleanup-*` | 属于 iflow 账号/服务/IDE 生态，Lix 无对应物，不做假实现（`/cleanup-*` 可用 `/chat` 与日志目录手动清理） |
+
+版式对齐要点（均来自实测）：
+- 向导改成**单张卡片原地刷新**：`第 N 步，共 6 步  ●●○○○○` + 已填字段对齐摘要 + 当前问题与提示，
+  与 iflow `/agents` 的九步安装向导同构
+- 结果面板统一 `名称 - 说明`（列表）或 `键  值`（表格）两种排法，`: /about` 用后者
+- 消息前缀统一：`ℹ` 信息、`✓` 成功、`✕` 错误（原来错误行没有记号，和正文混在一起）
+
+### 输出改成卡片，不再堆字
+
+- 实测 iflow CLI 的 `/help`、`/model` 后发现它的版式是「分节标题 + 圆角框 + 每行 `名称 - 说明`」，
+  而不是多列硬挤。据此重做：
+  - `/help` → 四张卡片：命令 / 输入（`/`、`@`、`↑↓`、Tab）/ 快捷键 / Vim 输入，
+    名称列按最宽项对齐，描述统一在 ` - ` 之后
+  - `/tools`、`/status`、`/model list` 同样改为卡片（工具名对齐全宽、状态为 `项 - 值`）
+  - 去掉原来四列错位与 emoji 方框（`⌨` 在部分终端渲染成 `▣`）
+
+### 设置类命令改为直接进 TUI 选择器
+
+- 敲命令不再只打印一段二级提示，而是直接弹出可上下选择、回车即生效的设置面板：
+  - `/model`（或 `/engine`）：模型清单（`●` 标当前）+ `＋ 添加模型…` / `◇ 测试当前模型` / `－ 删除模型…`，
+    删除会再进一层确认选择
+  - `/plan`：智能模式 / YOLO模式 / 计划模式 三选一
+  - `/vim`、`/sound`：开 / 关 两选一，当前状态直接标在选项上
+  - `/diff`：弹窗 / 主终端内 / 关闭（沿用上一轮）
+- `Esc` 取消不改任何设置；带参数的老用法（`/vim on`、`/sound off`、`/plan <任务>`、`/model list`）保持原样
+- 选择器占位文案按场景切换（设置面板显示「输入关键字过滤…」，命令面板仍是「搜索命令 / 工具 / 引擎 / 会话…」）
+
+### 修复：命令敲完没有反馈
+
+- **斜杠菜单吃掉回车**：输入 `/status` 后回车只是把命令"填进输入框"，并不执行 —— 看起来毫无反应。
+  现在回车 = 选中并立即执行；`Tab` 仍只补全、不执行（留给 `/model rm <名称>` 这类要继续填参数的场景）
+- **首页态下输出不可见**：命令结果都写在对话区，而首页态对话区是隐藏的。
+  现在执行任何命令前先切出首页，结果直接可见
+- **CLI 侧 `print()` 被吞**：`/providers`、`/chat`、`/agent` 等转发给 CLI 路由的命令大量直接用 `print`，
+  在 TUI 里 stdout 归 Textual 管，内容直接消失。新增 `_StdoutBridge` 按行截流转进对话区
+- **无返回值的插件命令静默**：现在会回一行「已执行插件命令: /<名称>」
+
+### 工具
+
+- `tools/tui_real_snapshot.py` 断言同步新结构（Home hero、两行状态栏、侧栏 DOM 与面板内容），15 项全通过
+
+---
+
 ## v8.1.0 (2026-09-27) — 产品改名 Lix CLI & 架构精简
 
 ### 改名

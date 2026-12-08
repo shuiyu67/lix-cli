@@ -146,64 +146,64 @@ class TestAntiPatterns:
         assert pd.analyze(src, "clean.py") == []
 
 
-# ── 插件接口 / handle ──
+# ── 插件接口 / execute ──
 class TestHandle:
     def test_version(self, pd):
         plugin = pd.Liugin()
-        out = plugin.handle("version")
+        out = str(plugin.execute(operation="version"))
         assert "py_detect" in out and "v1" in out
 
     def test_rules_list(self, pd):
         plugin = pd.Liugin()
-        out = plugin.handle("rules")
+        out = str(plugin.execute(operation="rules"))
         assert "E002" in out and "W004" in out and "I001" in out
 
     def test_rules_single(self, pd):
         plugin = pd.Liugin()
-        out = plugin.handle("rules W004")
+        out = str(plugin.execute(operation="rules", code="W004"))
         assert "可变默认参数" in out
 
     def test_rules_unknown(self, pd):
         plugin = pd.Liugin()
-        out = plugin.handle("rules ZZZ")
+        out = str(plugin.execute(operation="rules", code="ZZZ"))
         assert "没有规则" in out
 
     def test_check_missing_file(self, pd):
         plugin = pd.Liugin()
-        out = plugin.handle("check /no/such/file.py")
+        out = str(plugin.execute(operation="check", file="/no/such/file.py"))
         assert "文件不存在" in out
 
     def test_check_dir(self, pd, tmp_path):
         plugin = pd.Liugin()
-        out = plugin.handle(f"check {tmp_path}")
+        out = str(plugin.execute(operation="check", file=str(tmp_path)))
         assert "是目录" in out
 
     def test_check_clean_file(self, pd, tmp_path):
         plugin = pd.Liugin()
         f = tmp_path / "ok.py"
         f.write_text("x = 1\nprint(x)\n", encoding="utf-8")
-        out = plugin.handle(f"check {f}")
+        out = str(plugin.execute(operation="check", file=str(f)))
         assert "未发现可疑问题" in out
 
     def test_check_with_issues(self, pd, tmp_path):
         plugin = pd.Liugin()
         f = tmp_path / "bad.py"
         f.write_text("def f(items=[]):\n    return items\n", encoding="utf-8")
-        out = plugin.handle(f"check {f}")
+        out = str(plugin.execute(operation="check", file=str(f)))
         assert "[W004]" in out and "可变默认参数" in out
 
     def test_check_scope_filter(self, pd, tmp_path):
         plugin = pd.Liugin()
         f = tmp_path / "scoped.py"
         f.write_text("y = None\nif y == None:\n    pass\nz = 2\n", encoding="utf-8")
-        out = plugin.handle(f"check {f} 2")
+        out = str(plugin.execute(operation="check", file=str(f), scope="2"))
         assert "[W005]" in out and "未定义变量" not in out
 
     def test_check_bad_scope(self, pd, tmp_path):
         plugin = pd.Liugin()
         f = tmp_path / "any.py"
         f.write_text("x = 1\n", encoding="utf-8")
-        out = plugin.handle(f"check {f} abc")
+        out = str(plugin.execute(operation="check", file=str(f), scope="abc"))
         assert "范围格式错误" in out
 
     def test_tool_info(self, pd):
@@ -619,28 +619,36 @@ class TestAutoDetectIntegration:
 
     def test_write_dirty_py_auto_detects(self, editor, tmp_path):
         f = tmp_path / "bad.py"
-        out = editor.handle(f"write {f} def f(items=[]):\n    return missing_var\n")
+        out = str(editor.execute(
+            operation="write", path=str(f),
+            content="def f(items=[]):\n    return missing_var\n",
+        ))
         assert "[py_detect]" in out, out
         assert "[W004]" in out and "[E002]" in out, out
 
     def test_write_clean_py_silent(self, editor, tmp_path):
         f = tmp_path / "ok.py"
-        out = editor.handle(f"write {f} x = 1\nprint(x)\n")
+        out = str(editor.execute(
+            operation="write", path=str(f), content="x = 1\nprint(x)\n",
+        ))
         assert "[py_detect]" not in out, out
 
     def test_edit_py_auto_detects(self, editor, tmp_path):
         f = tmp_path / "edit.py"
         f.write_text("y = 1\nif y == 1:\n    print('a')\n", encoding="utf-8")
         # 编辑引入 == None 反模式
-        out = editor.handle(f"edit {f} y == 1 <<<>>> y == None")
+        out = str(editor.execute(
+            operation="edit", path=str(f),
+            content="y == 1 <<<>>> y == None",
+        ))
         assert "[py_detect]" in out and "[W005]" in out, out
 
     def test_create_py_auto_detects(self, editor, tmp_path):
         f = tmp_path / "new.py"
-        out = editor.handle(f"create {f} import os")
+        out = str(editor.execute(operation="create", path=str(f), content="import os"))
         assert "[py_detect]" in out and "[W001]" in out, out  # import os 未使用
 
     def test_non_py_no_detect(self, editor, tmp_path):
         f = tmp_path / "data.txt"
-        out = editor.handle(f"write {f} hello world")
+        out = str(editor.execute(operation="write", path=str(f), content="hello world"))
         assert "[py_detect]" not in out, out

@@ -223,7 +223,7 @@ def test_unified_manager_bridges_lsp(fake_server, tmp_path, monkeypatch):
         assert "file" in diag_def["inputSchema"]["properties"]
 
         # execute 返回真实诊断文本
-        res = mgr.execute("lsp__diagnostics", json.dumps({"file": str(code_file)}))
+        res = mgr.execute("lsp__diagnostics", {"file": str(code_file)})
         assert res.success
         assert "Undefined variable" in (res.data or "")
 

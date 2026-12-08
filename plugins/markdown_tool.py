@@ -9,87 +9,71 @@ import os
 from typing import List, Tuple
 
 
-class Liugin:
-    """Markdown 工具 - TOC/渲染/格式转换/统计"""
+from skills.base import LiuginSkill, SkillResult
+
+
+class Liugin(LiuginSkill):
+    """Markdown 工具 - TOC/渲染/格式转换/统计
+
+    协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
+    """
 
     def __init__(self):
-        self.usage = """Markdown 工具
+        super().__init__()
+        self.name = "markdown_tool"
+        self.description = "Markdown 工具 - TOC 生成、标题提取、统计、表格生成、语法检查"
+        self.tags = ["markdown", "md", "目录", "toc", "标题", "表格", "统计", "链接", "检查"]
+        self.usage = """markdown_tool 用法：
+{"operation": "toc", "input": "README.md"}
+{"operation": "stats", "input": "article.md"}
+{"operation": "table", "data": "[{\\"name\\":\\"Alice\\",\\"age\\":25}]"}
+{"operation": "lint", "input": "README.md"}"""
 
-操作:
-  toc <文件或Markdown>           - 生成目录 (Table of Contents)
-  headings <文件或Markdown>      - 提取所有标题
-  stats <文件或Markdown>         - 统计信息（字数/行数/段落数等）
-  table <数据>                   - 从 JSON 数组生成 Markdown 表格
-  checklist <文件>               - 提取所有待办事项
-  links <文件或Markdown>         - 提取所有链接
-  images <文件或Markdown>        - 提取所有图片
-  frontmatter <文件>             - 提取 YAML frontmatter
-  format <文件或Markdown>        - 格式化（标题层级、列表缩进等）
-  wordcount <文件或Markdown>     - 详细字数统计
-  outline <文件或Markdown>       - 生成大纲视图
-  lint <文件>                    - Markdown 语法检查
-
-示例:
-  markdown_tool toc README.md
-  markdown_tool stats article.md
-  markdown_tool table '[{"name":"Alice","age":25},{"name":"Bob","age":30}]'
-  markdown_tool checklist TODO.md
-  markdown_tool links README.md
-  markdown_tool lint README.md
-"""
-        self.cli = None
-
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "markdown_tool",
-            "description": "Markdown 工具 - TOC 生成、标题提取、统计、表格生成、语法检查",
-            "keywords": ["markdown", "md", "目录", "toc", "标题", "表格", "统计", "链接", "检查"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "markdown_tool",
-            "description": "Markdown 工具，支持 TOC、统计、表格生成、链接提取、语法检查",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["toc", "headings", "stats", "table", "checklist",
-                                 "links", "images", "frontmatter", "format",
-                                 "wordcount", "outline", "lint"],
-                        "description": "操作类型"
-                    },
-                    "input": {"type": "string", "description": "Markdown 文件路径或内容"},
-                    "data": {"type": "string", "description": "JSON 数据（table 操作用）"}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["toc", "headings", "stats", "table", "checklist",
+                             "links", "images", "frontmatter", "format",
+                             "wordcount", "outline", "lint"],
+                    "description": (
+                        "toc=生成目录 / headings=提取标题 / stats=统计 / table=生成表格 / "
+                        "checklist=待办事项 / links=链接 / images=图片 / frontmatter=YAML头 / "
+                        "format=格式化 / wordcount=字数 / outline=大纲 / lint=语法检查"
+                    )
                 },
-                "required": ["operation", "input"]
-            }
+                "input": {"type": "string", "description": "Markdown 文件路径或内容"},
+                "data": {"type": "string", "description": "JSON 数组字符串（table 操作用）"}
+            },
+            "required": ["operation", "input"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        inp = arguments.get("input", "")
-        return f"{op} {inp}".strip()
-
-    def _load_content(self, text: str) -> Tuple[str, str]:
-        """加载内容（文件路径或文本）"""
-        if os.path.isfile(text):
-            with open(text, 'r', encoding='utf-8') as f:
-                return f.read(), f"文件: {text}"
-        return text, "文本输入"
-
-    def handle(self, args: str) -> str:
+    def execute(self, **kwargs) -> SkillResult:
         try:
-            parts = self._parse_args(args)
-            if not parts:
-                return "错误：请提供操作类型"
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
 
-            operation = parts[0].lower()
+            inp = kwargs.get("input")
+            data = kwargs.get("data")
+
+            # table 操作吃 data，其余吃 input
+            if operation == "table":
+                source = data if data not in (None, "") else inp
+            else:
+                source = inp
+
+            if source in (None, ""):
+                return SkillResult(
+                    success=False,
+                    error=f"{operation} 需要 input 参数（Markdown 文件路径或内容）"
+                )
+
+            parts: List[str] = [str(source)]
+
             handlers = {
                 "toc": self._op_toc,
                 "headings": self._op_headings,
@@ -107,11 +91,18 @@ class Liugin:
 
             handler = handlers.get(operation)
             if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
+                return SkillResult(success=False, error=f"不支持的操作 '{operation}'")
+            return self._wrap(handler(parts))
 
         except Exception as e:
-            return f"Markdown 工具错误: {str(e)}"
+            return SkillResult(success=False, error=f"Markdown 工具错误: {e}")
+
+    def _load_content(self, text: str) -> Tuple[str, str]:
+        """加载内容（文件路径或文本）"""
+        if os.path.isfile(text):
+            with open(text, 'r', encoding='utf-8') as f:
+                return f.read(), f"文件: {text}"
+        return text, "文本输入"
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

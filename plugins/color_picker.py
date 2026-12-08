@@ -6,12 +6,17 @@
 import re
 import colorsys
 from typing import List, Tuple
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """颜色工具 - 格式转换、调色板、对比度检查"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "color_picker"
+        self.description = "color_picker 工具"
+        self.tags = ["color_picker"]
         self.usage = """颜色工具
 
 操作:
@@ -47,22 +52,9 @@ class Liugin:
 """
         self.cli = None
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "color_picker",
-            "description": "颜色工具 - HEX/RGB/HSL/HSV/CMYK 转换、对比度检查、调色板生成",
-            "keywords": ["颜色", "color", "HEX", "RGB", "HSL", "调色板", "对比度", "色盲", "转换"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "color_picker",
-            "description": "颜色工具，支持格式转换、对比度检查、调色板生成",
-            "inputSchema": {
                 "type": "object",
                 "properties": {
                     "operation": {
@@ -80,44 +72,31 @@ class Liugin:
                 },
                 "required": ["operation"]
             }
+
+    def _rules(self):
+        _fields = [("type", None), ("enum", None), ("description", None), ("color", None), ("color2", None), ("count", None), ("weight", None), ("blind_type", None)]
+        return {op: list(_fields) for op in self._handlers()}
+
+    def _handlers(self):
+        return {
+            "convert": self._op_convert,
+            "hex": self._op_hex,
+            "rgb": self._op_rgb,
+            "hsl": self._op_hsl,
+            "hsv": self._op_hsv,
+            "cmyk": self._op_cmyk,
+            "contrast": self._op_contrast,
+            "palette": self._op_palette,
+            "complementary": self._op_complementary,
+            "analogous": self._op_analogous,
+            "triadic": self._op_triadic,
+            "random": self._op_random,
+            "mix": self._op_mix,
+            "blind": self._op_blind,
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        color = arguments.get("color", "")
-        return f"{op} {color}".strip()
-
-    def handle(self, args: str) -> str:
-        try:
-            parts = self._parse_args(args)
-            if not parts:
-                return self._op_random(["1"])
-
-            operation = parts[0].lower()
-            handlers = {
-                "convert": self._op_convert,
-                "hex": self._op_hex,
-                "rgb": self._op_rgb,
-                "hsl": self._op_hsl,
-                "hsv": self._op_hsv,
-                "cmyk": self._op_cmyk,
-                "contrast": self._op_contrast,
-                "palette": self._op_palette,
-                "complementary": self._op_complementary,
-                "analogous": self._op_analogous,
-                "triadic": self._op_triadic,
-                "random": self._op_random,
-                "mix": self._op_mix,
-                "blind": self._op_blind,
-            }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
-
-        except Exception as e:
-            return f"颜色工具错误: {str(e)}"
+    def set_cli(self, cli):
+        self.cli = cli
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

@@ -479,8 +479,12 @@ class Launcher:
             if not model:
                 print('  已跳过（模型名为空）')
                 return
-            max_in = prompt('最大输入 token', '32768').strip() or '32768'
+            max_in = prompt('上下文（K，如 128 表示 128K）', '128').strip() or '128'
             max_out = prompt('最大输出 token', '4096').strip() or '4096'
+            max_in_tokens = self._model_registry().parse_context_k(max_in)
+            if max_in_tokens is None:
+                print('  上下文需填数字（单位 K），已取消')
+                return
             image_input = prompt_yn('支持图片输入?', 'n')
             video_input = prompt_yn('支持视频输入?', 'n')
             audio_input = prompt_yn('支持音频输入?', 'n')
@@ -491,7 +495,7 @@ class Launcher:
             mr = self._model_registry()
             mr.add_model({
                 'name': name, 'base_url': base_url, 'api_key': api_key, 'model': model,
-                'max_input': int(max_in), 'max_output': int(max_out),
+                'max_input': max_in_tokens, 'max_output': int(max_out),
                 'image_input': image_input, 'video_input': video_input,
                 'audio_input': audio_input,
             })
@@ -868,7 +872,7 @@ def run_wizard_app(launcher):
                 ("base_url", "Base URL（如 https://api.deepseek.com/v1）", False),
                 ("api_key", "API 密钥（本地服务可留空）", True),
                 ("model", "模型名（如 deepseek-chat / gemma4:31b）", False),
-                ("max_input", "最大输入 token（如 32768）", False),
+                ("max_input", "上下文（K，如 128 表示 128K）", False),
                 ("max_output", "最大输出 token（如 4096）", False),
             ]
             for key, ph, secret in specs:
@@ -899,7 +903,8 @@ def run_wizard_app(launcher):
                     "base_url": self._fields["base_url"].value.strip(),
                     "api_key": self._fields["api_key"].value.strip(),
                     "model": model,
-                    "max_input": int(self._fields["max_input"].value.strip() or 0),
+                    "max_input": self.launcher._model_registry().parse_context_k(
+                        self._fields["max_input"].value.strip()),
                     "max_output": int(self._fields["max_output"].value.strip() or 0),
                     "image_input": _yes(self._caps["image_input"]),
                     "video_input": _yes(self._caps["video_input"]),

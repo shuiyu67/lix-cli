@@ -34,6 +34,12 @@ PLAN_MODE_SYSTEM_APPEND = """
 class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, HistoryMixin, PluginMarketMixin):
     """AI CLI主程序 - 组合所有 Mixin"""
 
+    # ── "只说不做"检测用的词表（模块级常量，便于单测直接引用）──
+    _NUDGE_VERBS = ("调用", "执行", "运行", "使用", "查看", "读取", "搜索",
+                    "修改", "创建", "打开", "先看", "检查", "跑一下", "跑下",
+                    "可以用", "建议用", "看一下", "查一下", "读一下", "改一下", "写一下")
+    _DONE_WORDS = ("已完成", "已经完成", "执行结果", "运行结果", "结果是", "已完成如下")
+
     # ── 深度思考处理 ──
 
     def process_thinking_response(self, response):
@@ -104,170 +110,34 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
 你在说话时可以适当加上'nyan'来表现可爱性格，但不要过度使用。"""
 
-        has_tool_search = any(t.get('name') == 'tool_search' for t in self.liugin_manager.tools)
+        # 固定协作规则（不猜 / 不吹 / 不超范围）——放在系统提示最前面，优先级最高
+        try:
+            from .prompts import AGENT_RULES
+        except Exception:
+            try:
+                from prompts import AGENT_RULES  # 顶层导入的兼容路径
+            except Exception:
+                AGENT_RULES = ""
+        if AGENT_RULES:
+            base_prompt = f"{AGENT_RULES}\n\n{base_prompt}"
 
-        tool_search_rule = ""
-        if has_tool_search:
-            tool_search_rule = """【⚠️ 强制工具查询规则 — 必须遵守】
-在调用任何工具之前，你必须先使用 tool_search 查询该工具的详细用法、参数格式和示例。
-这是硬性要求，没有例外。即使你认为自己知道工具的用法，也必须先查询确认。
+        # ── 纯 FC 模式：工具调用统一走 OpenAI function calling，
+        #     提示词里不再教任何 JSON 协议，避免模型"写 JSON 当执行"。
+        #     只有引擎不支持 FC 时才追加一段限制说明。 ──
+        try:
+            engine = getattr(self, 'current_engine', None)
+            fc_ok = bool(engine and hasattr(engine, '_fc_supported') and engine._fc_supported())
+        except Exception:
+            fc_ok = False
+        if not fc_ok:
+            base_prompt += (
+                "\n\n【工具调用说明】当前模型不支持 function calling，工具无法自动执行。"
+                "请直接回答，并明确告诉用户这个限制；不要输出 JSON 指令冒充已执行。"
+            )
 
-【⚠️ 工具调用格式 — 必须使用 JSON】
-所有工具都必须通过 JSON 指令调用，格式如下：
-{{"action": "use_tool", "tool": "工具名", "args": "操作 参数"}}
-
-禁止直接写 "工具名 操作 参数"，必须包在 JSON 里。
-例如：
-  ✅ 正确: {{"action": "use_tool", "tool": "code_editor", "args": "find . keyword *.py"}}
-  ❌ 错误: code_editor find . keyword *.py
-  ❌ 错误: code_editor("find . keyword *.py")
-
-执行流程：
-第一步：用 tool_search 查询工具用法
-{{"action": "use_tool", "tool": "tool_search", "args": "你要用的工具名"}}
-第二步：阅读 tool_search 返回的详细说明（包括参数格式、操作列表、示例）
-第三步：根据返回的说明，用 JSON 格式正确调用工具
-
-为什么要这样做：
-- 工具的参数格式可能已更新，你的记忆可能过时
-- 先查询可以避免参数格式错误导致的调用失败
-- 确保你使用的是最优的操作和参数组合
-- 减少因格式不对而反复重试的浪费
-
-示例流程（修改代码）：
-用户: "帮我修复 src/app.py 第 10 行的 bug"
-你的思考过程:
-1. 需要先查看代码 → 先查 code_editor 怎么读取文件
-2. {{"action": "use_tool", "tool": "tool_search", "args": "code_editor"}} → 发现 read_range 操作
-3. {{"action": "use_tool", "tool": "code_editor", "args": "read_range src/app.py 5 15"}} → 拿到代码
-4. 需要修改代码 → 已经在第一步查过 code_editor，知道 edit 格式
-5. {{"action": "use_tool", "tool": "code_editor", "args": "edit src/app.py
-旧代码
-<<<>>>
-新代码"}}
-
-示例流程（Git 操作）：
-用户: "帮我提交代码"
-你的思考过程:
-1. 需要 git 操作 → 先查 git_tools 怎么用
-2. {{"action": "use_tool", "tool": "tool_search", "args": "git_tools"}} → 发现 smart-commit 操作
-3. {{"action": "use_tool", "tool": "git_tools", "args": "smart-commit"}} → 自动提交        """
-
-        # 参数格式统一示例：无论用哪种工具，args 都是同一个字符串外壳，给 AI 一个速查锚点
-        unified_arg_example = """【参数格式统一示例】
-所有工具共用同一套 JSON 外壳，`args` 永远是【字符串】（不是 JSON 对象）：
-{"action":"use_tool","tool":"<工具名>","args":"<操作> <参数>"}
-
-高频工具的 args 写法（照抄即可）：
-- code_editor : "edit 文件 旧<<<>>>新"  |  "read_range 文件 起 止"  |  "create 文件 内容"
-- code_search : "find . 关键词 *.py"  |  "structure ."
-- git_tools   : "status"  |  "commit 说明文字"
-- cmd_executor: "dir"  |  "python main.py"
-说明：多行内容（如 edit 的代码片段）直接换行写在 args 里，无需转义；一次可返回多个 JSON 指令。
-调用方式可选：纯 JSON（默认）或 function calling（引擎支持时），两种都会被正确处理。"""
-
+        prompt = base_prompt
         if liugin_prompts:
-            prompt = f"""{base_prompt}
-
-{liugin_prompts}
-
-{tool_search_rule}
-
-{unified_arg_example}
-
-【工具调用格式】
-在回复中包含 JSON 指令来执行操作：
-
-1. 纯 JSON: {{"action": "use_tool", "tool": "code_editor", "args": "edit file.py old <<<>>> new"}}
-2. 文本+JSON: 好的，我来修改。{{"action": "use_tool", "tool": "code_editor", "args": "edit file.py old <<<>>> new"}}
-
-【编程工作流 — 每一步都必须先查询工具】
-1. 理解需求 → 先 tool_search "code_editor"，再用 structure 查看项目结构
-2. 定位代码 → 已查询过，直接用 find 或 regex 搜索
-3. 查看上下文 → 用 read_range 查看相关代码
-4. 精准修改 → 用 edit 替换代码（old <<<>>> new 分隔）
-5. 语法自动检查 → 编辑操作后自动执行，通过显示 ✓，失败显示详细错误
-6. 验证变更 → 先 tool_search "git_tools"，再用 diff 查看变更
-7. 提交代码 → 已查询过，用 commit 提交
-
-【语法检查 — 自动 + 主动】
-- 编辑操作(edit/multi/insert/delete_lines/create/write/append)完成后自动检查语法
-- 通过: 显示 "  语法检查通过 ✓"
-- 失败: 显示具体错误（行号、列号、错误描述）
-- 主动检查: syntax_check <文件路径> 或 check <文件路径>
-- 支持语言: Python, JavaScript, TypeScript, JSON, YAML, TOML, HTML, XML, CSS, Shell, SQL
-- 如果语法检查失败，根据错误信息修复代码后再次编辑
-
-【Diff 弹窗 — 自动弹出修改对比】
-- 编辑操作完成后自动显示修改前后的完整内容和行号对比
-- 新增行用绿色标记，删除行用红色标记
-- 支持两种模式: 弹窗模式（新终端窗口）/ 主终端内显示（SSH 兼容）
-- 开关: diff_popup on / diff_popup off / diff_popup popup / diff_popup inline
-- 默认开启，无需手动调用
-
-【code_editor 编辑格式】
-edit 操作使用 <<<>>> 分隔旧代码和新代码：
-{{"action": "use_tool", "tool": "code_editor", "args": "edit path/to/file.py
-def old_function():
-    pass
-<<<>>>
-def new_function():
-    return True"}}
-
-【批量编辑】
-multi 操作支持一次修改多处：
-{{"action": "use_tool", "tool": "code_editor", "args": "multi path/to/file.py [{{\\"old\\": \\"old1\\", \\"new\\": \\"new1\\"}}, {{\\"old\\": \\"old2\\", \\"new\\": \\"new2\\"}}]"}}
-
-【搜索代码】
-- 关键词搜索: {{"action": "use_tool", "tool": "code_search", "args": "find . keyword *.py"}}
-- 正则搜索: {{"action": "use_tool", "tool": "code_search", "args": "regex . def\\\\s+\\\\w+ *.py"}}
-- 查看结构: {{"action": "use_tool", "tool": "code_search", "args": "structure ."}}
-- 查找调用: {{"action": "use_tool", "tool": "code_search", "args": "callers . function_name"}}
-
-【Git 操作】
-- 查看状态: {{"action": "use_tool", "tool": "git_tools", "args": "status"}}
-- 查看变更: {{"action": "use_tool", "tool": "git_tools", "args": "diff"}}
-- 提交代码: {{"action": "use_tool", "tool": "git_tools", "args": "commit 描述信息"}}
-- 查看历史: {{"action": "use_tool", "tool": "git_tools", "args": "log --oneline 10"}}
-
-【重要提醒】
-- 调用任何不熟悉的工具前，必须先 tool_search 查询
-- code_editor.edit 的 old_text 必须与文件中的内容完全匹配（包括缩进）
-- 如果 edit 失败，先用 read_range 查看实际内容再重试
-- args 必须是字符串
-- 可以一次返回多个 JSON 指令
-- 使用 continue 补充回答: {{"action": "continue", "content": "补充内容"}}"""
-        else:
-            prompt = f"""{base_prompt}
-
-{tool_search_rule}
-
-{unified_arg_example}
-
-【工具调用格式】
-{{"action": "use_tool", "tool": "工具名", "args": "参数"}}
-
-【⚠️ 核心规则：调用任何工具前必须先查询】
-1. 先调用 tool_search 查询工具用法
-2. 阅读返回的参数说明和示例
-3. 再根据说明正确调用工具
-
-【核心工具】
-- tool_search: 查询任何工具的用法（必须先调用这个）
-- code_editor: edit/search/diff/insert/create/write/read_range
-- code_search: find/regex/symbols/imports/structure/stats
-- git_tools: status/diff/log/add/commit/branch
-- cmd_executor: 执行 shell 命令
-- file_manager: 文件管理
-
-【code_editor.edit 格式】
-{{"action": "use_tool", "tool": "code_editor", "args": "edit 文件路径
-旧代码内容
-<<<>>>
-新代码内容"}}
-
-【continue 格式】
-{{"action": "continue", "content": "要补充的内容"}}"""
+            prompt = f"{prompt}\n\n{liugin_prompts}"
 
         # ── 注入持久化记忆上下文 ──
         if hasattr(self, 'memory_manager') and self.memory_manager:
@@ -331,7 +201,10 @@ multi 操作支持一次修改多处：
                 "## 内置工具（纯 JSON 模式：不发送 function calling 的 tools schema，"
                 "模型按下方 JSON 格式直接调用，调用前请先用 tool_search 查询其详细用法与示例）\n"
                 f"工具名: {names}\n"
-                '调用格式: {"action": "use_tool", "tool": "工具名", "args": "参数"}'
+                '调用格式: {"action": "use_tool", "tool": "工具名", '
+                '"arguments": {"字段名": "值"}}\n'
+                "arguments 必须是 JSON 对象，字段名照抄 tool_search 返回的 schema；"
+                "不要写成字符串。工具返回参数类错误时，按错误里附带的 schema 修正后重试一次。"
             )
 
         if skills:
@@ -410,6 +283,43 @@ multi 操作支持一次修改多处：
             return json.loads(trimmed)
         except json.JSONDecodeError:
             raise
+
+    # ── "只说不做"检测与追问 ──
+
+    def _should_nudge(self, text):
+        """模型是否"只描述计划、没真调用工具"。
+
+        判定条件（全部满足才催，避免误伤普通问答）：
+          1. 正文里出现了具体工具名
+          2. 出现了动作词（调用/执行/查看…）
+          3. 不是在汇报结果
+          4. 不是以问句结尾（"需要我调用 xx 吗？" 属于正常澄清）
+        """
+        if not text or not isinstance(text, str):
+            return False
+        try:
+            names = {t.get('name') for t in self.liugin_manager.tools if t.get('name')}
+        except Exception:
+            return False
+        if not names:
+            return False
+        if not any(n in text for n in names):
+            return False
+        if not any(v in text for v in self._NUDGE_VERBS):
+            return False
+        if any(w in text for w in self._DONE_WORDS):
+            return False
+        if text.rstrip().endswith(("？", "?")):
+            return False
+        return True
+
+    def _nudge_prompt(self):
+        """追问：把"我打算…"逼成真正的 function calling 调用"""
+        return (
+            "你上一条回复只描述了计划，没有真正调用任何工具，也没有给出最终答案。\n"
+            "请立刻使用工具（function calling）执行，不要再复述计划。\n"
+            "如果你已经掌握足够信息、无需工具，就直接在正文里给出结论。"
+        )
 
     def _parse_mixed_response(self, response):
         """
@@ -587,6 +497,7 @@ multi 操作支持一次修改多处：
         loop_count = 0
         current_input = user_input
         max_loops = 20
+        nudged = False      # 只催一次：模型"只说不做"时追一句让它真的调用
 
         while loop_count < max_loops:
             # TUI Esc 真取消：轮间检查取消事件（CLI 下 _tui_cancel 不存在，行为不变）
@@ -600,7 +511,7 @@ multi 操作支持一次修改多处：
             processed_response = self.process_thinking_response(response)
             processed_response = self._process_code_blocks(processed_response)
 
-            # ── Function Calling 响应检测 ──
+            # ── 纯 FC 模式：只看 function calling ──
             fc_handled = self._handle_fc_response(processed_response, user_input)
             if fc_handled:
                 # FC 工具已执行，用结果继续循环
@@ -608,12 +519,19 @@ multi 操作支持一次修改多处：
                 loop_count += 1
                 continue
 
-            try:
-                text_content, json_data = self._parse_mixed_response(processed_response)
-                signal = self._dispatch_round(text_content, json_data, processed_response, fallback=False)
-            except json.JSONDecodeError:
-                text_content, json_data = self._parse_mixed_response(processed_response)
-                signal = self._dispatch_round(text_content, json_data, processed_response, fallback=True)
+            # 没有 FC 调用：模型直接回答（正文原样展示，不再解析 JSON 协议）
+            text_content, json_data = self._parse_mixed_response(processed_response)
+
+            # "只说不做"：满口计划却没真调工具 —— 催一次让它用 FC 真正发起调用
+            if not json_data and not nudged and self._should_nudge(processed_response):
+                nudged = True
+                self._record(text_content or processed_response)
+                self._output(f"{Fore.YELLOW}提示: 模型只描述了计划、没有实际调用工具，已催它执行一次{Style.RESET_ALL}")
+                current_input = self._nudge_prompt()
+                loop_count += 1
+                continue
+
+            signal = self._dispatch_round(text_content, json_data, processed_response, fallback=False)
 
             # 信号：'pass'=不计数继续（action:continue）；'loop'=计数继续（think_more 等）；
             #       'loop_break'=计数后结束（降级支特有）；'break'=结束
@@ -659,7 +577,7 @@ multi 操作支持一次修改多处：
                             ctx = engine.max_input_tokens
                         except Exception:
                             ctx = None
-                    ratio = get_system_config('compress_ratio', 0.7)
+                    ratio = get_system_config('compress_ratio', 0.9)
                     self.memory_manager.set_compress_ratio(ratio)
                     if self.memory_manager.should_compress(
                         self.shared_conversation_history, prompt_tokens, ctx, ratio
@@ -669,6 +587,12 @@ multi 操作支持一次修改多处：
                             self.shared_conversation_history,
                             engine=engine
                         )
+                        # 压缩后旧用量已失效，清零避免下一轮重复判定
+                        if engine is not None:
+                            try:
+                                engine.last_prompt_tokens = 0
+                            except AttributeError:
+                                pass
                         token_info = f"，token {prompt_tokens}/{ctx}" if (prompt_tokens and ctx) else ""
                         self._output(
                             f"{Fore.CYAN}🗜 上下文已自动压缩 (原 {before} 条 → {len(self.shared_conversation_history)} 条{token_info}，阈值 {ratio}){Style.RESET_ALL}"
@@ -747,8 +671,11 @@ multi 操作支持一次修改多处：
                 self._record(continue_content)
             return 'pass'
         if response_data.get('action') == 'use_tool':
-            self._execute_single_tool(response_data)
-            return 'break'
+            self._output(f"{Fore.YELLOW}提示: 模型输出了 JSON 指令但没有走 function calling，"
+                         f"未执行。{Style.RESET_ALL}")
+            self._record_only(processed_response)
+            self._display_response(processed_response)
+            return 'loop_break'
         if (response_data.get('continue') is True or
                 response_data.get('need_continue') is True or
                 response_data.get('think_more') is True):
@@ -766,10 +693,13 @@ multi 操作支持一次修改多处：
         return 'break'
 
     def _dispatch_list(self, json_data, text_content, processed_response):
-        """list 分派（正常/降级两支原文行为一致）"""
+        """list 分派。纯 FC 模式下不再批量执行 use_tool 列表。"""
         tool_calls = [item for item in json_data if isinstance(item, dict) and item.get('action') == 'use_tool']
         if tool_calls:
-            self._execute_concurrent_tools(tool_calls)
+            self._output(f"{Fore.YELLOW}提示: 模型输出了 {len(tool_calls)} 条 JSON 指令但没有走 "
+                         f"function calling，未执行。{Style.RESET_ALL}")
+            self._record_only(processed_response)
+            self._display_response(processed_response)
             return 'break'
         continue_items = [item for item in json_data if isinstance(item, dict) and
                           (item.get('continue') is True or
@@ -831,13 +761,20 @@ multi 操作支持一次修改多处：
             results = []
             for tc in tool_calls:
                 tool_name = tc.get("tool", tc.get("name", ""))
-                tool_args = tc.get("args", "")
+                arguments = tc.get("arguments")
+                if not isinstance(arguments, dict):
+                    # 少数模型把 arguments 塞成 JSON 字符串，这里解析一次
+                    try:
+                        arguments = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else {}
+                    except (json.JSONDecodeError, TypeError):
+                        arguments = {}
                 call_id = tc.get("id", "")
 
-                self._output(f"[green]  FC 调用: {tool_name}({tool_args[:60]})[/]")
+                preview = json.dumps(arguments, ensure_ascii=False)
+                self._output(f"[green]  FC 调用: {tool_name}({preview[:60]})[/]")
 
-                # 通过插件管理器执行
-                result = self._execute_tool_by_name(tool_name, tool_args)
+                # 通过插件管理器执行（结构化参数直通，不做字符串拼接）
+                result = self._execute_tool_by_name(tool_name, arguments)
 
                 # 记录工具结果到历史（官方 OpenAI tool 消息不含 name 字段）
                 tool_result_msg = {
@@ -855,45 +792,66 @@ multi 操作支持一次修改多处：
         except (ValueError, KeyError, TypeError):
             return None
 
-    def _execute_tool_by_name(self, tool_name: str, tool_args: str) -> str:
+    def _execute_tool_by_name(self, tool_name: str, arguments=None) -> str:
         """根据名称执行工具（FC 调用路径）
 
-        注意：插件 handler 可能返回 ToolResult / dict / str，
+        参数是结构化 dict，原样透传给 Skill 的 execute(**kwargs)。
+        不再有「dict → 字符串 → 解析」的环节。
+
+        插件 handler 可能返回 ToolResult / dict / str，
         这里统一归一成 str，保证调用方能安全做切片与拼接。
         """
         from .tool_result import normalize_tool_text
 
-        # 安全检查
+        # 防御：旧调用方可能仍传 JSON 字符串，解析成 dict；非 JSON 字符串直接拒绝
+        if isinstance(arguments, str):
+            raw = arguments.strip()
+            if not raw:
+                arguments = {}
+            elif raw.startswith('{'):
+                try:
+                    arguments = json.loads(raw)
+                except json.JSONDecodeError:
+                    return (f"参数解析失败（不是合法 JSON）: {raw[:120]!r}\n"
+                            f"{self._schema_hint(tool_name)}")
+            else:
+                return (f"工具 {tool_name} 需要结构化参数(dict)，收到字符串: {raw[:120]!r}\n"
+                        f"{self._schema_hint(tool_name)}")
+
+        args_dict = dict(arguments) if isinstance(arguments, dict) else {}
+        args_text = json.dumps(args_dict, ensure_ascii=False)
+
+        # 安全检查（内部按字符串匹配关键词，用 JSON 文本保留全部内容）
         safety = get_safety()
-        allowed, msg = safety.check(tool_name, tool_args)
+        allowed, msg = safety.check(tool_name, args_text)
         if not allowed:
             return f"操作被拒绝: {msg}"
 
-        # 查找工具
+        # 查找工具（插件与内置工具统一走 Skill handler）
         tool = self.liugin_manager.get_tool_by_name(tool_name)
         if tool and 'handler' in tool:
-            try:
-                return normalize_tool_text(tool['handler'](tool_args), default="执行完成")
-            except Exception as e:
-                return f"工具执行失败: {e}"
+            # 走统一 execute：参数类错误会自动补上 schema，模型下一轮能自己改对
+            return normalize_tool_text(self.liugin_manager.execute(tool_name, args_dict),
+                                       default="执行完成")
 
         # memory 内置工具
         if tool_name == 'memory' and hasattr(self, 'memory_manager'):
-            return normalize_tool_text(self.memory_manager.handle_tool(tool_args), default="执行完成")
-
-        # scheduler 内置工具
-        if tool_name == 'scheduler':
-            for t in self.liugin_manager.tools:
-                if t.get('name') == 'scheduler' and 'handler' in t:
-                    try:
-                        return normalize_tool_text(t['handler'](tool_args), default="执行完成")
-                    except Exception as e:
-                        return f"工具执行失败: {e}"
+            return normalize_tool_text(self.memory_manager.handle_tool(args_dict), default="执行完成")
 
         return f"未找到工具: {tool_name}"
 
+    def _schema_hint(self, tool_name: str) -> str:
+        """取工具入参 schema 的可读提示，附在参数类错误后面供模型自纠。"""
+        mgr = getattr(self, 'liugin_manager', None)
+        if mgr is not None and hasattr(mgr, 'schema_hint'):
+            try:
+                return mgr.schema_hint(tool_name)
+            except Exception:
+                return ""
+        return ""
+
     def _build_fc_tools(self, current_input):
-        """构建本轮下发给引擎的 FC 工具子集，让引擎自行决定用 FC 结构化调用还是回退纯 JSON。
+        """构建本轮下发给引擎的 FC 工具列表（全量，不裁剪），让引擎自行决定调不调。
 
         引擎不支持 FC（探测缓存未通过）时返回 None —— 引擎自动降级为纯 JSON 模式。
         仅对带 `_fc_supported()` 的引擎下发 tools（Manual 等不支持的引擎不传 tools，
@@ -910,12 +868,17 @@ multi 操作支持一次修改多处：
         # 工具结果续轮也下发 FC 工具：让模型在续轮里继续用结构化 function calling
         # 调用工具，避免把工具调用写成散文 JSON（长文本后格式错乱会浪费 token）。
         # 仅对带 _fc_supported() 的引擎下发 tools（Manual 等不支持的引擎不传 tools）。
+        # 全量下发，不做任何关键词裁剪。
+        # 裁剪曾按用户输入命中关键词决定本轮发哪些工具，代价是：没命中词表的表述
+        # （"帮我查查新闻"、"今天天气怎么样"）会把搜索/网络类工具全部裁掉，
+        # 模型看不到工具就只能回文字或反问 —— 表现成"有时候调用工具不识别"。
+        # harness 的职责是让模型随时有手可用，要不要调由模型自己判断。
         try:
-            from .fc_tools import mcp_to_openai_tools, prune_tools
+            from .fc_tools import mcp_to_openai_tools
             all_tools = mcp_to_openai_tools(self.liugin_manager)
             if not all_tools:
                 return None
-            return prune_tools(all_tools, current_input)
+            return all_tools
         except Exception:
             return None
 
@@ -1360,28 +1323,10 @@ multi 操作支持一次修改多处：
             print(f"{Fore.GREEN}{result}{Style.RESET_ALL}")
             return True
 
-        if user_input.startswith('/chat '):
-            chat_command = user_input[6:].strip()
-            if chat_command.startswith('save '):
-                name = chat_command[5:].strip()
-                if name:
-                    self.save_chat_history(name)
-                else:
-                    print(f"{Fore.RED}请提供聊天记录名称.用法: /chat save <名称>{Style.RESET_ALL}")
-                return True
-            elif chat_command == 'list':
-                self.list_chat_history()
-                return True
-            elif chat_command.startswith('open '):
-                name = chat_command[5:].strip()
-                if name:
-                    self.load_chat_history(name)
-                else:
-                    print(f"{Fore.RED}请提供聊天记录名称.用法: /chat open <名称>{Style.RESET_ALL}")
-                return True
-            else:
-                print(f"{Fore.RED}未知的聊天命令.可用命令: save, list, open{Style.RESET_ALL}")
-                return True
+        if user_input == '/chat' or user_input.startswith('/chat '):
+            # /chat 是工作区选择器（按工作目录隔离会话历史），旧的 save/list/open 已废弃
+            self.handle_chat_command(user_input[5:].strip())
+            return True
 
         if user_input.startswith('/plugin'):
             plugin_args = user_input[7:].strip()

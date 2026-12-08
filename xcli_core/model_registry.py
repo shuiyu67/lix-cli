@@ -21,12 +21,54 @@ from xcli_core.config import load_config, save_config
 # ── 模型能力/限额字段（添加模型时必须由用户输入；旧条目自动补默认）──
 
 MODEL_EXTRA_DEFAULTS = {
-    "max_input": 32768,        # 最大输入（token）
+    "max_input": 131072,       # 上下文（token）；= 128K，用户未填时的兜底
     "max_output": 4096,        # 最大输出（token）
     "image_input": False,      # 支持图片输入
     "video_input": False,      # 支持视频输入
     "audio_input": False,      # 支持音频输入
+    "thinking": False,         # 支持思考（推理）
+    "thinking_levels": [],     # 支持的挡位，如 ["low", "medium", "high"]
+    "thinking_default": "",    # 默认挡位（空 = 不显式下发）
 }
+
+# 业界常见的思考挡位枚举（档位名各家长得差不多，这里给候选，允许自定义）
+THINKING_LEVEL_CANDIDATES = ("minimal", "low", "medium", "high")
+
+# ── 上下文单位（用户输入按 K，存储按 token）──
+
+CONTEXT_K = 1024
+DEFAULT_CONTEXT_K = 128     # 不填时的默认上下文：128K = 131072 token
+
+
+def parse_context_k(raw, default_k=DEFAULT_CONTEXT_K):
+    """把用户输入的上下文（单位 K）解析成 token 数。
+
+    接受 ``128``、``128K``、``128k``、``0.5``；空值返回 ``default_k * 1024``；
+    非法或非正数返回 None，由调用方报错。
+    """
+    text = str(raw if raw is not None else "").strip().lower().replace(" ", "")
+    if not text:
+        return int(default_k * CONTEXT_K)
+    if text.endswith("k"):
+        text = text[:-1]
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if value <= 0:
+        return None
+    return int(round(value * CONTEXT_K))
+
+
+def format_context_k(tokens):
+    """token 数 → 便于阅读的 K 表示（131072 → ``128K``，0 → ``-``）。"""
+    try:
+        n = int(tokens or 0)
+    except (TypeError, ValueError):
+        return "-"
+    if n <= 0:
+        return "-"
+    return f"{n / CONTEXT_K:.0f}K" if n >= CONTEXT_K else str(n)
 
 
 def with_defaults(m):
@@ -249,3 +291,92 @@ def remove_model(name):
         block["current"] = new[0]["name"] if new else None
     _persist(cfg)
     return True
+
+
+# ── 连通性测试（添加模型流程的「测试链接」步骤）──
+
+def test_model_connection(entry, timeout=12):
+    """按 OpenAI 兼容协议实测一个模型条目，返回结构化结果。
+
+    顺序：
+      1) GET  {base_url}/models      —— 验证地址与鉴权，顺便拿可模型数
+      2) POST {base_url}/chat/completions（max_tokens=1）—— 验证该模型真能出字
+
+    只有第 2 步成功才算连通（ok=True）：有些网关 /models 可口但模型名写错。
+
+    返回:
+      {ok, latency_ms, models_ok, chat_ok, model_count, model_found,
+       models(list), error(str), hint(str)}
+    """
+    import time
+    result = {
+        "ok": False, "latency_ms": 0, "models_ok": False, "chat_ok": False,
+        "model_count": 0, "model_found": None, "models": [], "error": "", "hint": "",
+    }
+    base = (entry.get("base_url") or "").strip().rstrip("/")
+    key = (entry.get("api_key") or "").strip()
+    model = (entry.get("model") or "").strip()
+    if not base:
+        result["error"] = "base_url 为空"
+        return result
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")].rstrip("/")
+
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    try:
+        import requests
+    except Exception as e:                       # requests 缺失时降级提示
+        result["error"] = f"缺少 requests 依赖: {e}"
+        return result
+
+    started = time.time()
+
+    # 1) /models
+    try:
+        r = requests.get(base + "/models", headers=headers, timeout=timeout)
+        if r.status_code == 200:
+            data = r.json() if r.content else {}
+            items = data.get("data") if isinstance(data, dict) else None
+            if isinstance(items, list):
+                ids = [str(m.get("id", "")) for m in items if isinstance(m, dict) and m.get("id")]
+                result["models_ok"] = True
+                result["models"] = ids
+                result["model_count"] = len(ids)
+                if model:
+                    result["model_found"] = model in ids
+            else:
+                result["hint"] = "/models 返回格式不是标准 OpenAI 列表"
+        elif r.status_code in (401, 403):
+            result["hint"] = f"/models 鉴权失败（HTTP {r.status_code}），检查 api_key"
+        else:
+            result["hint"] = f"/models 返回 HTTP {r.status_code}"
+    except Exception as e:
+        result["hint"] = f"/models 不可达（{type(e).__name__}）"
+
+    # 2) 真实出字测试
+    if not model:
+        result["error"] = "model 为空，无法验证"
+        result["latency_ms"] = int((time.time() - started) * 1000)
+        return result
+    try:
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+            "stream": False,
+        }
+        r = requests.post(base + "/chat/completions", json=body, headers=headers, timeout=timeout)
+        if r.status_code == 200:
+            result["chat_ok"] = True
+        else:
+            snippet = (r.text or "").strip().replace("\n", " ")[:180]
+            result["error"] = f"chat/completions HTTP {r.status_code}: {snippet}"
+    except Exception as e:
+        result["error"] = f"chat/completions 失败: {type(e).__name__}: {e}"
+
+    result["latency_ms"] = int((time.time() - started) * 1000)
+    result["ok"] = bool(result["chat_ok"])
+    return result

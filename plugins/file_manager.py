@@ -37,30 +37,36 @@ def _resolve_cross_platform_path(path: str) -> str:
 # 添加项目根目录到 path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from xcli_core.tool_result import ToolResult, ErrorCode
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
-    """文件管理器 - 文件和目录的增删改查"""
+class Liugin(LiuginSkill):
+    """文件管理器 - 文件和目录的增删改查
+
+    协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
+    """
 
     def __init__(self):
+        super().__init__()
+        self.name = "file_manager"
+        self.description = "文件管理器 - 文件和目录的创建、读写、复制、移动、删除、搜索"
+        self.tags = ["文件", "目录", "管理", "file", "复制", "删除", "搜索", "mkdir",
+                     "读取", "写入", "移动", "重命名"]
         self.usage = """文件管理器
 
-操作:
-  list <路径> [-p "模式"]       - 列出目录内容
-  read <文件> [-n 行数]         - 读取文件内容
-  write <文件> -c "内容"        - 写入文件
-  append <文件> -c "内容"       - 追加内容
-  copy <源> <目标>              - 复制文件/目录
-  move <源> <目标>              - 移动/重命名
-  delete <路径> [-r]            - 删除文件/目录
-  search <目录> [-p 模式] [-c 内容] - 搜索文件
-  info <路径>                   - 文件详细信息
-  mkdir <路径>                  - 创建目录
-"""
-        self.cli = None
+参数:
+  operation   list / read / write / append / copy / move / delete / search / info / mkdir
+  path        目标路径
+  content     写入或追加的内容（write / append 用）
+  destination 目标路径（copy / move 用）
+  pattern     匹配模式（list / search 用）
+  recursive   是否递归（delete 用）
 
-    def set_cli(self, cli):
-        self.cli = cli
+示例:
+  {"operation": "list", "path": "~/Desktop"}
+  {"operation": "write", "path": "a.py", "content": "print(1)\\n"}
+  {"operation": "copy", "path": "a.py", "destination": "b.py"}
+"""
 
     def _auto_lsp_check(self, filepath: str) -> str:
         """写/改文件后自动让已连接的语言服务器(pylsp 等)重新诊断该文件。
@@ -99,41 +105,94 @@ class Liugin:
             "usage": self.usage
         }
 
-    def get_mcp_definition(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "file_manager",
-            "description": "文件管理器",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["list", "read", "write", "append", "copy",
-                                 "move", "delete", "search", "info", "mkdir"],
-                        "description": "操作类型"
-                    },
-                    "path": {"type": "string"},
-                    "content": {"type": "string"},
-                    "destination": {"type": "string"},
-                    "pattern": {"type": "string"},
-                    "recursive": {"type": "boolean", "default": False}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["list", "read", "write", "append", "copy",
+                             "move", "delete", "search", "info", "mkdir"],
+                    "description": (
+                        "list=列出目录 / read=读取文件 / write=覆盖写入 / append=追加 / "
+                        "copy=复制 / move=移动或重命名 / delete=删除 / search=搜索 / "
+                        "info=详情 / mkdir=创建目录"
+                    )
                 },
-                "required": ["operation"]
-            }
+                "path": {"type": "string", "description": "目标路径（文件或目录）"},
+                "content": {"type": "string", "description": "写入/追加的内容（write、append 必填）"},
+                "destination": {"type": "string", "description": "目标路径（copy、move 必填）"},
+                "pattern": {"type": "string", "description": "文件名匹配模式，如 *.py（list、search 用）"},
+                "recursive": {"type": "boolean", "description": "是否递归（delete 用）", "default": False}
+            },
+            "required": ["operation"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        path = arguments.get("path", "")
-        return f"{op} {path}".strip()
+    # 模型偶尔会把 operation 写成同义变体，这里做别名归一到枚举值
+    _OP_ALIASES = {
+        "write_file": "write", "create": "write", "save": "write", "create_file": "write",
+        "list_dir": "list", "ls": "list", "dir": "list",
+        "read_file": "read", "cat": "read",
+        "append_file": "append",
+        "copy_file": "copy", "cp": "copy",
+        "move_file": "move", "mv": "move", "rename": "move",
+        "rm": "delete", "remove": "delete", "del": "delete",
+        "find": "search", "grep": "search",
+        "stat": "info", "details": "info",
+        "mkdirs": "mkdir", "create_dir": "mkdir", "new_dir": "mkdir",
+    }
 
-    def handle(self, args: str):
+    def execute(self, **kwargs) -> SkillResult:
+        """结构化执行入口：dict 直接映射成 _op_xxx 期望的 parts 列表。
+
+        parts 是列表而不是拼接字符串，content 里的换行、引号、空格都不会被破坏。
+        """
         try:
-            parts = self._parse_args(args)
-            if not parts:
-                return ToolResult.missing("操作类型")
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return ToolResult.missing("操作类型 operation")
 
-            operation = parts[0].lower()
+            operation = self._OP_ALIASES.get(operation, operation)
+
+            path = kwargs.get("path", "") or ""
+            content = kwargs.get("content")
+            destination = kwargs.get("destination", "") or ""
+            pattern = kwargs.get("pattern", "") or ""
+            recursive = bool(kwargs.get("recursive", False))
+
+            parts: List[str] = []
+
+            if operation in ("list", "read", "write", "append", "delete", "info", "mkdir"):
+                parts = [path] if path else []
+                if operation == "write" or operation == "append":
+                    if content is None:
+                        return ToolResult.missing("内容 content")
+                    parts += ["-c", str(content)]
+                elif operation == "read":
+                    max_lines = kwargs.get("max_lines")
+                    if max_lines:
+                        parts += ["-n", str(max_lines)]
+                elif operation == "list":
+                    if pattern:
+                        parts += ["-p", pattern]
+                elif operation == "delete":
+                    if recursive:
+                        parts.append("-r")
+
+            elif operation in ("copy", "move"):
+                parts = [path, destination]
+
+            elif operation == "search":
+                parts = [path] if path else []
+                if pattern:
+                    parts += ["-p", pattern]
+                if content:
+                    parts += ["-c", str(content)]
+
+            else:
+                return ToolResult.fail(f"不支持的操作 '{operation}'", ErrorCode.UNSUPPORTED_OP)
+
             handlers = {
                 "list": self._op_list,
                 "read": self._op_read,
@@ -147,13 +206,19 @@ class Liugin:
                 "mkdir": self._op_mkdir,
             }
 
-            handler = handlers.get(operation)
-            if not handler:
-                return ToolResult.fail(f"不支持的操作 '{operation}'", ErrorCode.UNSUPPORTED_OP)
-            return handler(parts[1:])
+            result = handlers[operation](parts)
+            return self._to_skill_result(result)
 
         except Exception as e:
-            return f"文件操作错误: {str(e)}"
+            return SkillResult(success=False, error=f"文件操作错误: {e}")
+
+    @staticmethod
+    def _to_skill_result(result) -> SkillResult:
+        if isinstance(result, ToolResult):
+            if result.success:
+                return SkillResult(success=True, message=str(result.data or ""))
+            return SkillResult(success=False, error=result.error_message or str(result))
+        return SkillResult(success=True, message=str(result or ""))
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None

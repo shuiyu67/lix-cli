@@ -27,43 +27,45 @@ if TEXTUAL_AVAILABLE:
     import asyncio
     from textual.app import App, ComposeResult
     from textual.containers import Horizontal, Vertical, VerticalScroll, Container
-    from textual.widgets import Static, TextArea, Input
+    from textual.widgets import Static, TextArea, Input, Rule
+    from textual.widget import Widget
     from textual.screen import ModalScreen
     from textual.reactive import var
     from textual.binding import Binding
     from textual import on
     from .vim_keys import VimInputState
+    from .model_registry import parse_context_k, format_context_k
     import os
     from rich.syntax import Syntax
     from rich.panel import Panel
     from rich.box import ROUNDED
 
-    # ── TUI 主题色（opencode 实测色板：中性灰 #121212/#1c1c1c/#000/#272727
-    #    + 蓝 accent + 橙 Tip 双点缀，数据来自官方截图逐像素解剖）──
+    # ── TUI 主题色（iFlow CLI 0.5.19 实测色板 = Catppuccin Mocha）
+    #    取色方式：ConPTY 跑真 iflow，逐格解 ANSI 得到唯一四个前景色，
+    #    且全程未设置背景色（继承终端底色）。此处用 ansi_default 尽量等价。
     class _Theme:
-        BG = "#121212"          # 主背景（截图 38.9%）
-        BG_LIGHT = "#1c1c1c"    # 面板/侧栏（截图 20.6%）
-        BG_INPUT = "#1a1a1a"    # composer 盒
-        BG_SUNK = "#191919"     # 次级面（代码块底）
-        BORDER = "#272727"      # 边框
-        BORDER_FOCUS = "#5b8def"
-        TEXT = "#d4d4d4"
-        TEXT_DIM = "#6b6b6b"
-        TEXT_MUTED = "#8a8a8a"
-        ACCENT = "#5b8def"      # 蓝：agent/构建态/竖条
-        ORANGE = "#d98d5f"      # 橙：Tip/提示点缀
-        SUCCESS = "#6cbf6c"
-        WARNING = "#d9a75f"
-        ERROR = "#d9665f"
-        USER = "#5b8def"
-        AI = "#d4d4d4"
-        TOOL = "#8a8a8a"
-        TOOL_ERR = "#d9665f"
-        CODE_BG = "#191919"
-        GLOW = "#5b8def"
-        THINKING = "#6b6b6b"
-        WELCOME_ACCENT = "#d4d4d4"
-        BLACK = "#000000"       # 纯黑 footer/缝隙（截图 7.9%）
+        BG = "ansi_default"      # iflow 不刷背景 → 用终端默认
+        BG_LIGHT = "#1e1e2e"     # Catppuccin base（面板）
+        BG_INPUT = "ansi_default"# 输入区同样不刷背景
+        BORDER = "#6c7086"       # overlay0：盒子/帮助文本/占位符（实测主色相）
+        BORDER_FOCUS = "#89b4fa" # blue
+        TEXT = "#cdd6f4"         # text
+        TEXT_DIM = "#6c7086"     # overlay0
+        TEXT_MUTED = "#585b70"   # surface2
+        ACCENT = "#89b4fa"       # blue：分隔线 / 智能模式
+        ACCENT2 = "#cba6f7"      # mauve：> 提示符 / 快捷键
+        SUCCESS = "#a6e3a1"      # green
+        WARNING = "#f9e2af"      # yellow：目录提示行
+        ERROR = "#f38ba8"        # red
+        USER = "#89b4fa"
+        AI = "#cdd6f4"
+        TOOL = "#6c7086"
+        TOOL_ERR = "#f38ba8"
+        CODE_BG = "#181825"      # mantle
+        GLOW = "#89b4fa"
+        THINKING = "#6c7086"
+        WELCOME_ACCENT = "#cdd6f4"
+        BLACK = "ansi_default"
 
     _TUI_CSS = f"""
     Screen {{
@@ -76,16 +78,20 @@ if TEXTUAL_AVAILABLE:
         width: 100%;
     }}
 
-    /* ── 左侧栏（opencode 式）── */
+    /* ── 左侧栏（默认隐藏：iflow 原版无侧栏，单列纯净布局）── */
     #sidebar {{
         width: 30;
         min-width: 30;
         height: 1fr;
         background: {_Theme.BG_LIGHT};
         border-right: wide {_Theme.BORDER};
-        display: block;
+        display: none;
         transition: width 300ms in_out_cubic, opacity 300ms in_out_cubic;
         overflow: hidden;
+    }}
+
+    #sidebar.visible {{
+        display: block;
     }}
 
     #sidebar.hidden {{
@@ -313,45 +319,66 @@ if TEXTUAL_AVAILABLE:
         margin: 0 2 0 2;
     }}
 
-    /* ── 底部 composer（opencode 式输入）── */
+    /* ── 底部 composer（iflow 实测：上蓝线 → > 输入 → 下蓝线 → 两行状态）── */
     #input-area {{
         height: auto;
-        min-height: 5;
+        min-height: 3;
         max-height: 14;
-        padding: 0 1 1 1;
-    }}
-
-    #input-wrapper {{
-        height: auto;
-        min-height: 4;
-        max-height: 12;
-        background: {_Theme.BG_INPUT};
-        border: tall {_Theme.BORDER};
         padding: 0;
-        transition: border-color 300ms in_out_cubic;
+        background: {_Theme.BG};
     }}
 
-    #input-wrapper:focus-within {{
-        border: tall {_Theme.BORDER_FOCUS};
+    #input-rule-top, #input-rule-bottom {{
+        height: 1;
+        width: 95%;
+        margin: 0;          /* Textual Rule 默认 margin: 1 0，必须清零才贴着输入行 */
+        color: {_Theme.ACCENT};
+        background: {_Theme.BG};
+    }}
+
+    #input-line {{
+        height: auto;
+        min-height: 1;
+        width: 100%;
+        padding: 0 0 0 1;
+        background: {_Theme.BG};
+    }}
+
+    #input-prompt {{
+        color: {_Theme.ACCENT2};
+        width: 2;
+        height: 1;
         background: {_Theme.BG};
     }}
 
     #user-input {{
         height: auto;
-        min-height: 3;
+        min-height: 1;
         max-height: 10;
-        background: transparent;
+        background: {_Theme.BG};
         color: {_Theme.TEXT};
-        padding: 0 1;
+        padding: 0;
         border: none;
+        width: 1fr;
     }}
 
     #user-input:focus {{
-        background: transparent;
+        background: {_Theme.BG};
     }}
 
     #user-input .text-area--cursor {{
         color: {_Theme.ACCENT};
+    }}
+
+    /* 占位符配色与 iflow 实测一致（#6c7086），光标底色做弱化 */
+    #user-input .text-area--placeholder {{
+        color: {_Theme.TEXT_DIM};
+        text-style: none;
+    }}
+
+    #user-input .text-area--cursor-block,
+    #user-input .text-area--cursor {{
+        background: {_Theme.TEXT_MUTED};
     }}
 
     #user-input .text-area--cursor-line {{
@@ -362,81 +389,84 @@ if TEXTUAL_AVAILABLE:
         background: {_Theme.GLOW} 40%;
     }}
 
+    /* ── Home hero（整块由 Python 按实测尺寸排版，这里只给底色）── */
+    #home-hero {{
+        height: auto;
+        width: 100%;
+        padding: 0;
+        background: {_Theme.BG};
+    }}
+
     #input-hint {{
-        height: 1;
+        height: 0;
         color: {_Theme.TEXT_DIM};
         padding: 0 1;
-        opacity: 0;
-        transition: opacity 500ms in_out_cubic;
+        display: none;
     }}
 
     #input-hint.visible {{
-        opacity: 1;
+        height: 1;
+        display: block;
     }}
 
-    /* ── 状态栏（opencode 式纯黑 footer：左模型右键位）── */
+    /* ── 斜杠命令 / @文件 内联菜单（iflow 同款：无边框、无底色）── */
+    #slash-menu {{
+        height: 0;
+        width: 100%;
+        padding: 0;
+        display: none;
+        background: {_Theme.BG};
+    }}
+
+    #slash-menu.visible {{
+        display: block;
+    }}
+
+    /* ── 状态栏（iflow 实测：两行，无内边距，紧贴分隔线）── */
     #status-bar {{
-        height: 1;
+        height: 2;
         width: 100%;
-        dock: bottom;
-        background: {_Theme.BLACK};
-        color: {_Theme.TEXT_DIM};
-        padding: 0 1;
-    }}
-    .footer-key {{
+        background: {_Theme.BG};
         color: {_Theme.TEXT};
-        text-style: bold;
-    }}
-    .footer-label {{
-        color: {_Theme.TEXT_DIM};
+        padding: 0;
     }}
 
-    /* ── 顶栏：session 顶细线（弱化）── */
-    #tui-header {{
+    #status-line-1 {{
         height: 1;
         width: 100%;
-        dock: top;
+        padding: 0;
+        background: {_Theme.BG};
+    }}
+
+    #status-line-2 {{
+        height: 1;
+        width: 100%;
+        padding: 0;
+        background: {_Theme.BG};
+    }}
+
+    /* ── 顶栏：默认隐藏（iflow 无顶栏）── */
+    #tui-header {{
+        height: 0;
+        width: 100%;
+        display: none;
         background: {_Theme.BG};
         color: {_Theme.TEXT_DIM};
         padding: 0 1;
-        border-bottom: solid {_Theme.BORDER};
     }}
 
-    /* ── composer 盒（opencode：左蓝竖条 + 盒内状态行）── */
-    #input-wrapper {{
-        border-left: thick {_Theme.ACCENT};
-    }}
-
-    #composer-status {{
-        height: 1;
-        color: {_Theme.TEXT_DIM};
-        padding: 0 1;
-    }}
-    .cs-agent {{
-        color: {_Theme.ACCENT};
-        text-style: bold;
-    }}
-    .cs-model {{
-        color: {_Theme.TEXT};
-        text-style: bold;
-    }}
-    .cs-provider {{
-        color: {_Theme.TEXT_DIM};
-    }}
-
-    /* ── Home 屏（像素 logo + 键帽提示 + 橙 Tip）── */
-    #home-scroll {{
+    /* 剩余空间吸收器：Home 态留在状态栏下方，让内容顶对齐（iflow 同款） */
+    #home-filler {{
         height: 1fr;
-        background: {_Theme.BLACK};
-        padding: 2 4;
-        align: center middle;
+        width: 100%;
+        background: {_Theme.BG};
     }}
-    /* Home 态：composer 居中收窄。
-       实测 textual 怪癖：align-horizontal 对流式窄子项不居中、margin 不收百分比 ——
-       水平居中只能在 Python 端算 margin（见 _center_composer）。 */
-    #main.home-center #input-area {{
-        width: 72%;
+
+    #main.chat-mode #home-filler {{
+        height: 0;
+        display: none;
     }}
+
     .logo-line {{
         color: #6e6e6e;
         text-style: bold;
@@ -469,33 +499,34 @@ if TEXTUAL_AVAILABLE:
         padding: 2 0 0 0;
     }}
     .tip-dot {{
-        color: {_Theme.ORANGE};
+        color: {_Theme.ACCENT2};
         text-style: bold;
     }}
 
-    /* ── 消息盒（opencode：用户=左竖条盒）── */
+    /* ── 消息行（iflow 扁平风：无底色块，只用 > / ● 前缀区分角色）── */
     .msg-user-box {{
         color: {_Theme.TEXT};
-        border-left: thick {_Theme.USER};
-        background: {_Theme.BG_LIGHT};
-        padding: 0 1;
-        margin: 1 1 0 1;
+        background: {_Theme.BG};
+        padding: 1 0 0 1;
+        margin: 0;
     }}
     .msg-user-meta {{
         color: {_Theme.TEXT_DIM};
-        padding: 0 1 1 3;
+        padding: 0 0 1 3;
     }}
     .md-body {{
-        padding: 0 1;
-        margin: 0 1;
+        color: {_Theme.TEXT};
+        background: {_Theme.BG};
+        padding: 0 1 0 1;
+        margin: 0;
     }}
     .tool-row {{
         color: {_Theme.TOOL};
-        padding: 0 1 0 3;
+        padding: 0 0 0 3;
     }}
     .tool-detail {{
         color: {_Theme.TEXT_DIM};
-        padding: 0 1 0 5;
+        padding: 0 0 0 5;
     }}
 
     /* ── 侧栏分节盒（┏━┫ 标题盒）── */
@@ -659,6 +690,61 @@ if TEXTUAL_AVAILABLE:
     #  命令面板（opencode command_list 式：ctrl+p 模糊搜命令/工具/引擎/会话）
     # ═══════════════════════════════════════════════════
 
+    def _is_wide(ch: str) -> bool:
+        """东亚宽字符判定（用于 Home hero 的逐列对齐）"""
+        o = ord(ch) if ch else 0
+        return (0x1100 <= o <= 0x115F or 0x2E80 <= o <= 0xA4CF
+                or 0xAC00 <= o <= 0xD7A3 or 0xF900 <= o <= 0xFAFF
+                or 0xFE30 <= o <= 0xFE6F or 0xFF00 <= o <= 0xFF60
+                or 0xFFE0 <= o <= 0xFFE6)
+
+    def _w(s: str) -> int:
+        """字符串显示宽度（CJK 记 2 列）"""
+        return sum(2 if _is_wide(c) else 1 for c in s)
+
+    class _StdoutBridge:
+        """把 print() 出来的内容按行转进 TUI。
+
+        CLI 侧的命令处理（/providers /chat /agent …）大量直接用 print，
+        在 TUI 里 stdout 归 Textual 管，这些内容原本会被吞掉。
+        """
+
+        def __init__(self, sink):
+            self._sink = sink
+            self._buf = ""
+
+        def write(self, s):
+            try:
+                self._buf += str(s)
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    if line.strip():
+                        self._sink(line)
+            except Exception:
+                pass
+            return len(s or "")
+
+        def flush(self):
+            try:
+                if self._buf.strip():
+                    self._sink(self._buf)
+                self._buf = ""
+            except Exception:
+                pass
+
+    def _clip(s: str, width: int) -> str:
+        """按显示宽度截断（超长补 …）"""
+        if _w(s) <= width:
+            return s
+        out, acc = "", 0
+        for ch in s:
+            cw = 2 if _is_wide(ch) else 1
+            if acc + cw > width - 1:
+                break
+            out += ch
+            acc += cw
+        return out + "…"
+
     def _fuzzy_score(query: str, text: str) -> int:
         """子序列模糊匹配打分：>0 = 命中。前缀命中 > 包含 > 子序列。"""
         if not query:
@@ -722,7 +808,7 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     pass
 
-        def open(self, items, on_pick):
+        def open(self, items, on_pick, title=None, placeholder=None):
             self._items = items
             self._filtered = list(items)
             self._cursor = 0
@@ -731,10 +817,22 @@ if TEXTUAL_AVAILABLE:
             self._open = True
             self.display = True
             self._set_base_visible(False)
+            if title:
+                try:
+                    self.query_one("#pal-title", expect_type=Static).update(title)
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.query_one("#pal-title", expect_type=Static).update(
+                        "  命令面板  │  输入模糊搜索  │  ↑↓ 选择  回车执行  Esc 关闭")
+                except Exception:
+                    pass
             self._render_list()
             try:
                 inp = self.query_one("#pal-input")
                 inp.value = ""
+                inp.placeholder = placeholder or "搜索命令 / 工具 / 引擎 / 会话…"
                 inp.focus()
             except Exception:
                 pass
@@ -852,12 +950,158 @@ if TEXTUAL_AVAILABLE:
                 self._select()
 
     # ═══════════════════════════════════════════════════
+    #  斜杠命令 / @文件 下拉菜单（iflow prompt 同款内联菜单）
+    # ═══════════════════════════════════════════════════
+
+    class SlashMenu(Widget):
+        """输入框下方的内联候选菜单（自绘 render，避免 Static 内部 Content 转换）。
+
+        iflow 实测：名称在第 1 列，描述固定从第 47 列开始；未选中行 #6c7086，
+        选中行整行 #cba6f7（无底色）；末尾 "▼" + "(i/N)" 两行，字色 ANSI 8。
+        """
+
+        DESC_COL = 47          # 描述列（实测固定值，与终端宽度无关）
+        MAX_ROWS = 8           # 一次最多显示的条目数（实测 120×45 时为 8）
+
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._items = []
+            self._cursor = 0
+            self._offset = 0
+            self._open = False
+            self._kind = "slash"
+
+        def render(self):
+            from rich.text import Text
+            if not self._open or not self._items:
+                return Text("")
+            return self._build()
+
+        # ── 开关 ──
+
+        def is_open(self) -> bool:
+            return self._open
+
+        def kind(self) -> str:
+            return self._kind
+
+        def open(self, items, kind="slash"):
+            self._items = list(items)
+            self._cursor = 0
+            self._offset = 0
+            self._open = True
+            self._kind = kind
+            self._resize()
+            self.add_class("visible")
+            self.refresh()
+
+        def close(self):
+            if not self._open:
+                return
+            self._open = False
+            self._items = []
+            self.remove_class("visible")
+            self.refresh(layout=True)
+
+        # ── 选择 ──
+
+        def move(self, delta: int):
+            if not self._items:
+                return
+            self._cursor = (self._cursor + delta) % len(self._items)
+            self.refresh()
+
+        def current(self):
+            if not self._items:
+                return None
+            return self._items[self._cursor]
+
+        # ── 渲染 ──
+
+        def _visible_rows(self) -> int:
+            try:
+                h = self.app.size.height
+            except Exception:
+                h = 45
+            return max(1, min(self.MAX_ROWS, h - 34))
+
+        def _resize(self):
+            rows = self._visible_rows()
+            self.styles.height = min(rows, len(self._items)) + 3
+
+        def _build(self):
+            rows = self._visible_rows()
+            # 让光标始终留在可视窗口内
+            if self._cursor < self._offset:
+                self._offset = self._cursor
+            elif self._cursor >= self._offset + rows:
+                self._offset = self._cursor - rows + 1
+            self._offset = max(0, min(self._offset, max(0, len(self._items) - 1)))
+
+            try:
+                width = max(40, int(self.app.size.width * 0.95))
+            except Exception:
+                width = 114
+            avail = max(8, width - self.DESC_COL)
+
+            from rich.text import Text
+            t = Text()
+            for i in range(rows):
+                idx = self._offset + i
+                if idx >= len(self._items):
+                    break
+                name, desc = self._items[idx]
+                color = _Theme.ACCENT2 if idx == self._cursor else _Theme.BORDER
+                t.append(" ", style=color)
+                t.append(name, style=color)
+                t.append(" " * max(1, self.DESC_COL - 1 - _w(name)), style=color)
+                t.append(_clip(desc, avail), style=color)
+                t.append("\n")
+
+            more = self._offset + rows < len(self._items)
+            total = len(self._items) or 1
+            cur = min(self._cursor + 1, total)
+            t.append("▼" if more else "", style="color(8)")
+            t.append("\n")
+            t.append(f"({cur}/{total})", style="color(8)")
+            # iflow 在计数字样后留一个空行，再是状态栏
+            t.append("\n")
+            return t
+
+    # ═══════════════════════════════════════════════════
     #  自定义 TextArea：回车发送，Shift+回车换行
     # ═══════════════════════════════════════════════════
 
     class SendTextArea(TextArea):
         """回车发送消息，Shift+回车换行的输入框"""
         async def _on_key(self, event):
+            # ── 内联菜单优先吃键（iflow：↑↓ 选择 / 回车确认 / Esc 关闭）──
+            try:
+                if self.app._slash_menu_handle_key(event):
+                    return
+            except Exception:
+                pass
+
+            # 模式环（iflow：shift+tab / alt+m）——TextArea 会吞 Tab，必须在这里拦
+            if event.key in ("shift+tab", "backtab", "alt+m"):
+                event.prevent_default()
+                event.stop()
+                try:
+                    self.app.action_cycle_mode()
+                except Exception:
+                    pass
+                return
+
+            # Ctrl+T 切思考挡位
+            if event.key == "ctrl+t":
+                event.prevent_default()
+                event.stop()
+                try:
+                    self.app.action_cycle_thinking()
+                except Exception:
+                    pass
+                return
+
             if event.key in ("enter", "\r", "\n"):
                 # prevent_default 阻止父类 TextArea._on_key 执行
                 event.prevent_default()
@@ -962,6 +1206,12 @@ if TEXTUAL_AVAILABLE:
                 pass
 
         async def _on_key(self, event):
+            # 斜杠/@ 菜单优先（必须在 vim 逻辑之前：Esc 会被 vim 模式先吃掉）
+            try:
+                if self.app._slash_menu_handle_key(event):
+                    return
+            except Exception:
+                pass
             # ctrl+x chord 等待态：下一键直接执行 chord（输入框聚焦路径）
             if getattr(self.app, "_leader_pending", False):
                 event.prevent_default()
@@ -1063,6 +1313,12 @@ if TEXTUAL_AVAILABLE:
             Binding("f1", "toggle_sidebar", "侧栏", show=True),
             Binding("ctrl+p", "command_palette", "面板", show=True),
             Binding("ctrl+o", "toggle_plan", "PLAN", show=True),
+            # iflow 同款模式环：智能 → YOLO → 计划
+            Binding("shift+tab", "cycle_mode", "模式", show=True),
+            Binding("backtab", "cycle_mode", "模式", show=False),
+            Binding("alt+m", "cycle_mode", "模式", show=True),
+            # 思考：有挡位换挡，无挡位开关，未勾选则忽略
+            Binding("ctrl+t", "cycle_thinking", "思考", show=False),
             Binding("f2", "cycle_model", "换模型", show=True),
             Binding("f3", "history_search", "历史", show=True),
             Binding("f4", "toggle_tool_fold", "折叠", show=True),
@@ -1103,31 +1359,37 @@ if TEXTUAL_AVAILABLE:
             self._home_active = True
 
         def compose(self) -> ComposeResult:
-            # ── 顶细线（session 态元信息）──
+            # ── 顶栏（默认隐藏，保留供命令面板切显隐）──
             yield Static("", id="tui-header")
             with Horizontal(id="app-container"):
-                # ── 左侧栏：分节盒（opencode ┏━┫ 标题盒，无 tab）──
+                # ── 左侧栏（默认隐藏：iflow 无侧栏）──
                 with Vertical(id="sidebar"):
                     with VerticalScroll(id="sidebar-content"):
                         yield Vertical(id="panel-sessions", classes="panel-section")
                         yield Vertical(id="panel-files", classes="panel-section")
                         yield Vertical(id="panel-engine", classes="panel-section")
                         yield Vertical(id="panel-status", classes="panel-section")
-                # ── 中间：Home 屏 / 消息流 + composer 盒 ──
+                # ── 主列：Home hero / 消息流 / composer / 状态栏 / 剩余空间 ──
                 with Vertical(id="main"):
-                    yield VerticalScroll(id="home-scroll")
+                    yield Static("", id="home-hero", markup=False)
                     yield VerticalScroll(id="chat-scroll")
                     with Vertical(id="input-area"):
-                        with Container(id="input-wrapper"):
+                        yield Rule(id="input-rule-top")
+                        with Horizontal(id="input-line"):
+                            yield Static("> ", id="input-prompt", markup=False)
                             yield VimSendTextArea(
-                                placeholder="输入消息... (回车发送, Shift+回车换行, Esc 进 Vim 普通模式)",
+                                placeholder="  输入消息或@文件路径",
                                 id="user-input",
                                 soft_wrap=True,
                                 tab_behavior="indent",
                             )
-                            yield Static("", id="composer-status")
+                        yield Rule(id="input-rule-bottom")
                         yield Static("", id="input-hint")
-            yield Static("", id="status-bar")
+                        yield SlashMenu(id="slash-menu")
+                    with Vertical(id="status-bar"):
+                        yield Static("", id="status-line-1")
+                        yield Static("", id="status-line-2")
+                    yield Static("", id="home-filler")
             # 命令面板：同屏覆盖层（display=False 常驻，零剪枝开关）
             yield CommandPalette(id="pal-overlay")
 
@@ -1141,21 +1403,14 @@ if TEXTUAL_AVAILABLE:
                     self.query_one(f"#{pid}").mount(Static("", markup=False))
                 except Exception:
                     pass
-            try:
-                self.query_one("#home-scroll").mount(Static("", id="home-content", markup=False))
-            except Exception:
-                pass
             self._enter_home()
             self._update_header()
             self._update_footer()
             self.query_one("#user-input").focus()
-
-            def _show_hint():
-                try:
-                    self.query_one("#input-hint").add_class("visible")
-                except Exception:
-                    pass
-            self.set_timer(1.5, _show_hint)
+            # 提示行默认不占位（iflow 输入区下方只有两条蓝线 + 两行状态），
+            # 只在斜杠补全时临时出现，见 _update_slash_suggest。
+            # 首次运行：让用户花 3 秒定下 Diff 显示方式
+            self.call_after_refresh(self._maybe_diff_setup)
 
         def _init_vim_mode(self):
             try:
@@ -1173,28 +1428,28 @@ if TEXTUAL_AVAILABLE:
 
         # ── Home 屏（opencode 式：黑底像素 logo + 键帽提示 + 橙 Tip）──
 
-        # 5×7 像素字模（xiaoli 小写，x 高字母占 r2-r6，l/i 占 r0-r6）
-        _LOGO_FONT = {
-            'x': [".....", ".....", "X...X", ".X.X.", "..X..", ".X.X.", "X...X"],
-            'i': [".X...", ".....", ".X...", ".X...", ".X...", ".X...", ".X..."],
-            'a': [".....", ".....", ".XXX.", "....X", ".XXXX", "X...X", ".XXXX"],
-            'o': [".....", ".....", ".XXX.", "X...X", "X...X", "X...X", ".XXX."],
-            'l': ["..X..", "..X..", "..X..", "..X..", "..X..", "..X..", ".XXX."],
-        }
+        # 自有字标：ANSI Shadow 体 LIX（6 行 × 21 列）。
+        # 只借用 iflow 的"块状字标 + 单色"语言，字本身是本项目的名字。
+        _LOGO_LINES = [
+            "██╗     ██╗██╗  ██╗",
+            "██║     ██║╚██╗██╔╝",
+            "██║     ██║ ╚███╔╝ ",
+            "██║     ██║ ██╔██╗ ",
+            "███████╗██║██╔╝ ██╗",
+            "╚══════╝╚═╝╚═╝  ╚═╝",
+        ]
 
         @classmethod
         def _logo_rows(cls):
-            """像素 logo 行：(文本, 颜色)——上段灰(#6e6e6e)下段白(#f0f0f0)双色调"""
-            word = "xiaoli"
-            rows = []
-            for r in range(7):
-                line = ""
-                for j, ch in enumerate(word):
-                    if j:
-                        line += " "
-                    line += "".join("█" if c == "X" else " " for c in cls._LOGO_FONT[ch][r])
-                rows.append((line, "#6e6e6e" if r < 4 else "#f0f0f0"))
-            return rows
+            return list(cls._LOGO_LINES)
+
+        # iflow 第三个提示行是轮转的（实测到 3 种文案），保持同样机制
+        _HOME_TIPS = [
+            "使用 ! 直接执行 shell 命令",
+            "使用 /tools 查看可用工具",
+            "使用 @ 引用文件内容",
+            "使用 /help 查看全部命令",
+        ]
 
         @staticmethod
         def _fill(container, renderable):
@@ -1218,101 +1473,206 @@ if TEXTUAL_AVAILABLE:
                 pass
 
         def _enter_home(self):
-            """Home 屏：logo + 标语 + 键帽提示 + Tip 行（opencode 启动屏；单件 update 防竞态）"""
-            self._home_active = True
-            home = self.query_one("#home-scroll")
-            chat = self.query_one("#chat-scroll")
-            sidebar = self.query_one("#sidebar")
-            chat.display = False
-            sidebar.display = False
-            home.display = True
-            self.query_one("#main").add_class("home-center")
-            from rich.text import Text
-            from rich.align import Align
-            from rich.console import Group
-            # Text(justify="center") 在 textual 管线不生效；整块 Align 只能块居中。
-            # 逐行 Align.center(Group) 才是逐行居中（opencode 启动屏构图）。
-            lines = []
-            for line, color in self._logo_rows():
-                lines.append(Align.center(Text(line, style=color)))
-            lines.append(Align.center(Text("Lix CLI v8.1.0 · AI 智能编程助手",
-                                           style=_Theme.TEXT_DIM)))
-            hint = Text()
-            hint.append("ctrl+t", style=f"bold {_Theme.TEXT}")
-            hint.append(" 模型变体   ")
-            hint.append("tab", style=f"bold {_Theme.TEXT}")
-            hint.append(" agents   ")
-            hint.append("ctrl+p", style=f"bold {_Theme.TEXT}")
-            hint.append(" 命令面板")
-            lines.append(Align.center(hint))
-            tip = Text()
-            tip.append("● Tip", style=f"bold {_Theme.ORANGE}")
-            tip.append("  用 [@文件路径] 引用文件给 AI · !命令 直接跑 shell · /help 看全部命令",
-                       style=_Theme.TEXT_DIM)
-            lines.append(Align.center(tip))
-            self._fill(home, Group(*lines))
-            self.call_after_refresh(self._center_composer)
-            self._update_composer_status()
+            """Home 屏：按 iflow CLI 0.5.19 的 ConPTY 实测行号逐行还原。
 
-        def _center_composer(self):
-            """Home 态把 composer 盒水平居中（textual align 对流式窄子项不生效，margin 只收格数——
-            宽度随终端变，只能 Python 端算）。退出 Home 时复位。"""
+            实测基准（120×45）：
+              R01 空 │ R02-R09 logo(63列) │ R10 空
+              R11-R19 信息框（宽 = 终端宽 × 95%，圆角，内 7 行）
+              R20-R22 空 │ R23 黄色目录提示 │ R24-R25 空
+              R26 问候 │ R27 空 │ R28 蓝线 │ R29 输入 │ R30 蓝线
+              R31 状态行1 │ R32 状态行2
+            """
+            self._home_active = True
             try:
-                main = self.query_one("#main")
-                ia = self.query_one("#input-area")
+                self.query_one("#chat-scroll").display = False
+            except Exception:
+                pass
+            try:
+                self.query_one("#home-hero").display = True
+                self.query_one("#main").remove_class("chat-mode")
+            except Exception:
+                pass
+            try:
+                self.query_one("#sidebar").display = False
+            except Exception:
+                pass
+            self._render_home()
+            self._update_footer()
+
+        # ── Home hero 手工排版（精确到列，复刻 iflow Ink 输出）──
+
+        _HOME_BOX_ROWS = 7          # 信息框内部行数（实测 R12-R18）
+
+        def _box_width(self) -> int:
+            """实测：盒子与上下分隔线宽度 = 终端宽 × 95%（80→76, 120→114, 160→152）"""
+            try:
+                w = self.size.width
+            except Exception:
+                w = 120
+            return max(40, int(w * 0.95))
+
+        def _render_home(self):
+            """重建 Home hero（logo + 信息框 + 目录提示 + 问候）"""
+            try:
+                hero = self.query_one("#home-hero", expect_type=Static)
             except Exception:
                 return
+            from rich.text import Text
+
+            W = self._box_width()
+            inner = W - 2
+
+            def cjk_ljust(s: str, width: int) -> str:
+                """按显示宽度左对齐（中文占 2 列）"""
+                cur = 0
+                for ch in s:
+                    cur += 2 if _is_wide(ch) else 1
+                if cur > width:
+                    out, acc = "", 0
+                    for ch in s:
+                        cw = 2 if _is_wide(ch) else 1
+                        if acc + cw > width:
+                            break
+                        out += ch
+                        acc += cw
+                    return out + " " * max(0, width - acc)
+                return s + " " * (width - cur)
+
+            t = Text()
+
+            # R01 空行
+            t.append("\n")
+            # R02-R09 logo（自有 LIX 字标，终端默认前景，左贴边，不缩放）
+            for line in self._logo_rows():
+                t.append(line, style=_Theme.TEXT)
+                t.append("\n")
+            # R10 空行
+            t.append("\n")
+
+            # R11 顶边框
+            t.append("╭" + "─" * inner + "╮\n", style=_Theme.BORDER)
+
+            def box_line(segments, raw_len):
+                """输出一条 │ .... │ ，segments=[(text, style)]，raw_len=已用显示列"""
+                t.append("│", style=_Theme.BORDER)
+                for seg_text, seg_style in segments:
+                    t.append(seg_text, style=seg_style)
+                t.append(" " * max(0, inner - raw_len), style=_Theme.BORDER)
+                t.append("│\n", style=_Theme.BORDER)
+
+            # R12 空行
+            box_line([], 0)
+
+            # R13 版本号：标签 #6c7086，值默认前景
+            ver_label, ver_val = "  版本号: ", VERSION
+            box_line([(ver_label, _Theme.BORDER), (ver_val, _Theme.TEXT)],
+                     _w(ver_label) + _w(ver_val))
+
+            # R14 空行
+            box_line([], 0)
+
+            # R15 帮助行：正文默认、/help 蓝粗、(Alt+G) 紫粗
+            seg = [("  ", _Theme.BORDER), ("Lix·Help", f"bold {_Theme.TEXT}"),
+                   (" - ", _Theme.BORDER), ("/help", f"bold {_Theme.ACCENT}"),
+                   (" 获取快捷键、命令、使用技巧 ", _Theme.BORDER),
+                   ("(Alt+G)", f"bold {_Theme.ACCENT2}")]
+            box_line(seg, sum(_w(s) for s, _ in seg))
+
+            # R16 社区地址
+            line16 = "  加入 Lix 开发者社区 https://gitee.com/shuiyu1123/xiaoli-cli"
+            box_line([(line16, _Theme.BORDER)], _w(line16))
+
+            # R17 轮转提示
+            line17 = "  " + self._home_tip()
+            box_line([(line17, _Theme.BORDER)], _w(line17))
+
+            # R18 空行
+            box_line([], 0)
+
+            # R19 底边框
+            t.append("╰" + "─" * inner + "╯\n", style=_Theme.BORDER)
+
+            # R20-R22 三个空行
+            t.append("\n\n\n")
+
+            # R23 黄色目录提示（iflow 整行 #f9e2af）
             try:
-                if not getattr(self, "_home_active", False):
-                    ia.styles.margin = (0, 0, 0, 0)
-                    return
-                mw = main.region.width
-                iw = ia.region.width
-                if not mw or not iw:
-                    return
-                ia.styles.margin = (0, 0, 0, max(0, (mw - iw) // 2))
+                cwd = self.bridge.cwd() or "~"
+            except Exception:
+                cwd = "~"
+            # 长路径只留末两级，避免整行被挤爆（iflow 在根目录时显示 ~）
+            try:
+                import os as _os
+                home = _os.path.expanduser("~")
+                if home and cwd.replace("/", "\\").lower().startswith(home.replace("/", "\\").lower()):
+                    cwd = "~" + cwd[len(home):]
+            except Exception:
+                pass
+            if _w(cwd) > 40:
+                parts = str(cwd).replace("\\", "/").split("/")
+                cwd = "…/" + "/".join(parts[-2:])
+            warn = " * 您正在 {} 中运行 Lix CLI。建议在特定的项目里运行。".format(cwd)
+            t.append(cjk_ljust(warn, max(10, self.size.width - 1)) + "\n", style=_Theme.WARNING)
+
+            # R24-R25 两个空行
+            t.append("\n\n")
+
+            # R26 问候
+            t.append(" Hi～今天想做点什么？\n", style=_Theme.TEXT)
+
+            # 末尾不再补换行：分隔线由 composer 的 Rule 接在 R28
+            hero.update(t)
+
+        def _home_tip(self) -> str:
+            """iflow 第三行提示会轮转（实测三种文案），这里同样轮转。
+
+            刚改完配置时用一次性覆盖文案，保证首页立刻看到结果。"""
+            override = getattr(self, "_home_tip_override", None)
+            if override:
+                self._home_tip_override = None
+                return override
+            tips = self._HOME_TIPS
+            return tips[getattr(self, "_home_tip_idx", 0) % len(tips)]
+
+        def _cycle_home_tip(self):
+            if not getattr(self, "_home_active", False):
+                return
+            self._home_tip_idx = getattr(self, "_home_tip_idx", 0) + 1
+            try:
+                self._render_home()
+            except Exception:
+                pass
+
+        def _refresh_home_box(self):
+            self._render_home()
+
+        def _center_composer(self):
+            """iflow 布局下输入区不居中（左贴边、跟随内容顶对齐），保留空实现兼容调用点。"""
+            try:
+                self.query_one("#input-line").styles.margin = (0, 0, 0, 0)
             except Exception:
                 pass
 
         def on_resize(self, event):
             if getattr(self, "_home_active", False):
-                self.call_after_refresh(self._center_composer)
+                self.call_after_refresh(self._render_home)
 
         def _exit_home(self):
-            """首条消息后切入会话屏"""
+            """首条消息后切入会话屏（保持 iflow 单列布局：输入区沉底）"""
             if not getattr(self, "_home_active", False):
                 return
             self._home_active = False
-            self.query_one("#main").remove_class("home-center")
-            self.query_one("#home-scroll").display = False
             try:
-                self.query_one("#input-area").styles.margin = (0, 0, 0, 0)
+                self.query_one("#main").add_class("chat-mode")
             except Exception:
                 pass
+            self.query_one("#home-hero").display = False
             self.query_one("#chat-scroll").display = True
-            self.query_one("#sidebar").display = True
             self._update_sidebar()
 
         def _update_composer_status(self):
-            """composer 盒内状态行：agent(蓝) 模型(亮) 来源(暗)——opencode 同款"""
-            try:
-                st = self.query_one("#composer-status")
-            except Exception:
-                return
-            engine = self.bridge.current_engine()
-            eobj = getattr(self.cli, 'current_engine', None)
-            # 显示已配置模型的注册名；来源按 base_url 判断（本地服务=本地）
-            try:
-                model = eobj.current_model_name() if eobj else engine
-            except Exception:
-                model = getattr(eobj, 'model', '') if eobj else engine
-            base = (getattr(eobj, 'base_url', '') or '') if eobj else ''
-            provider = "本地" if ("localhost" in base or "127.0.0.1" in base) else "云端"
-            st.update(
-                f"  [{_Theme.ACCENT} bold]Build[/{_Theme.ACCENT} bold]  "
-                f"[{_Theme.TEXT} bold]{model or engine}[/{_Theme.TEXT} bold]  "
-                f"[{_Theme.TEXT_DIM}]{provider}[/{_Theme.TEXT_DIM}]"
-            )
+            """兼容旧调用：iflow 无盒内状态行，统一走底部状态栏"""
+            self._update_footer()
 
         def _render_welcome_animated(self):
             """逐行动画显示欢迎界面"""
@@ -1537,29 +1897,65 @@ if TEXTUAL_AVAILABLE:
             self._update_footer()
 
         def _update_footer(self):
-            """opencode 式纯黑 footer：左=状态+模型，右=键位提示（键帽亮/标签暗）"""
+            """iflow 实测双行状态栏：
+                L1: <模型> 上下文剩余 N% | 智能模式 (shift + tab / alt + m 切换)
+                L2: cwd: ~
+            配色实测：模型=默认前景；中间说明=#6c7086；智能模式=#89b4fa；
+                      cwd: 标签=#6c7086，路径=默认前景。"""
             try:
-                bar = self.query_one("#status-bar")
+                l1 = self.query_one("#status-line-1", expect_type=Static)
+                l2 = self.query_one("#status-line-2", expect_type=Static)
             except Exception:
                 return
+            from rich.text import Text
+
             engine = self.bridge.current_engine()
             eobj = getattr(self.cli, 'current_engine', None)
             try:
                 model = (eobj.current_model_name() if eobj else '') or engine
             except Exception:
-                model = (getattr(eobj, 'model', '') if eobj else '') or engine
-            left = getattr(self, "_footer_left", "就绪") or "就绪"
-            plan_tag = f"[{_Theme.WARNING}]PLAN[/{_Theme.WARNING}] │ " if self.plan_mode else ""
-            # 只显示已配置模型的注册名（引擎架构已删，不再拼引擎名）
-            model_part = f"[bold]{model}[/bold]"
-            bar.update(
-                f" {left} │ {plan_tag}{model_part}"
-                f"{' ' * 3}[bold]ctrl+x[/bold][dim]前缀[/dim]   "
-                f"[bold]ctrl+p[/bold][dim]命令[/dim]   "
-                f"[bold]ctrl+o[/bold][dim]PLAN[/dim]   "
-                f"[dim]ctrl+c 退出[/dim]"
-            )
-            self._update_composer_status()
+                model = engine
+            ctx = self._context_left_text()
+
+            t1 = Text()
+            t1.append(model, style=_Theme.TEXT)
+            if ctx:
+                t1.append(ctx, style=_Theme.BORDER)
+            think = self._thinking_footer_text()
+            if think:
+                t1.append(" | ", style=_Theme.BORDER)
+                t1.append(think.strip(), style=_Theme.ACCENT2)
+            t1.append(" | ", style=_Theme.BORDER)
+            t1.append(self._mode_name(), style=_Theme.ACCENT)
+            t1.append(" (shift + tab / alt + m 切换)", style=_Theme.BORDER)
+            l1.update(t1)
+
+            try:
+                cwd = self.bridge.cwd()
+            except Exception:
+                cwd = getattr(self, "_footer_left", "~") or "~"
+            t2 = Text()
+            t2.append("cwd: ", style=_Theme.BORDER)
+            t2.append(cwd, style=_Theme.TEXT)
+            l2.update(t2)
+
+        def _context_left_text(self):
+            """iflow 实测文案：` 上下文剩余 N%`（N = 100 - 已用比例）"""
+            e = getattr(self.cli, 'current_engine', None)
+            if not e:
+                return ""
+            used = getattr(e, 'last_prompt_tokens', None)
+            win = None
+            if hasattr(e, 'context_window'):
+                try:
+                    win = e.context_window()
+                except Exception:
+                    win = None
+            if used is None or not win:
+                return " 上下文剩余 100%"
+            ratio = min(1.0, max(0.0, used / win))
+            left = int(round((1.0 - ratio) * 100))
+            return f" 上下文剩余 {left}%"
 
         def _token_str(self):
             """token 用量进度（token 感知压缩联动，引擎支持时显示）"""
@@ -1596,10 +1992,38 @@ if TEXTUAL_AVAILABLE:
             widget = MessageBubble(text, classes=cls)
             self._append(widget)
 
+        def _add_markup(self, markup: str, cls="msg-ai") -> bool:
+            """把 Rich 标记字符串渲染成带样式的行；解析失败返回 False 走原路径"""
+            try:
+                from rich.text import Text
+                t = Text.from_markup(markup)
+            except Exception:
+                return False
+            try:
+                self._append(MessageBubble(t, classes=cls))
+                return True
+            except Exception:
+                return False
+
+        def _add_renderable(self, renderable, cls="msg-ai") -> bool:
+            """直接塞一个 rich 可渲染对象（Panel / Table / Group）"""
+            try:
+                self._append(MessageBubble(renderable, classes=cls))
+                return True
+            except Exception:
+                return False
+
         def _user_msg(self, text):
-            """opencode 式用户消息：左蓝竖条盒 + 下缀 You·时间"""
+            """iflow 扁平风用户消息：蓝色 > 前缀 + 正文，下面一行 You·时间"""
             self._exit_home()
-            self._append(Static(str(text), classes="msg-user-box", markup=False))
+            try:
+                from rich.text import Text
+                t = Text()
+                t.append("> ", style=_Theme.USER)
+                t.append(str(text), style=_Theme.TEXT)
+                self._append(Static(t, classes="msg-user-box", markup=False))
+            except Exception:
+                self._append(Static(f"> {text}", classes="msg-user-box", markup=False))
             try:
                 from datetime import datetime
                 stamp = f"You · {datetime.now():%H:%M}"
@@ -1734,8 +2158,12 @@ if TEXTUAL_AVAILABLE:
         def _system(self, text):
             self._add(f"  ℹ  {text}", "msg-system")
 
+        def _ok(self, text):
+            self._add(f"  ✓  {text}", "msg-system")
+
         def _error(self, text):
-            self._add(f"    {text}", "msg-error")
+            # iflow 同款：错误/用法提示统一 ✕ 前缀，一眼区分
+            self._add(f"  ✕  {text}", "msg-error")
 
         # ── 多行输入处理 ──
 
@@ -1746,7 +2174,26 @@ if TEXTUAL_AVAILABLE:
                 text_area.insert("\n")
 
         def action_send_message(self):
-            """回车发送消息"""
+            """回车发送消息（菜单打开时 = 选中候选；添加模型向导中 = 提交当前项）"""
+            # 添加模型向导优先：这一轮的输入是参数，不是对话
+            if getattr(self, "_wiz", None):
+                ta = self._user_input()
+                text = ta.text
+                ta.clear()
+                try:
+                    self._wiz_submit(text)
+                except Exception as e:
+                    self._error(f"向导异常: {e}")
+                    self._wiz = None
+                return
+
+            menu = self._slash_menu()
+            if menu is not None and menu.is_open():
+                self.action_slash_accept()
+                return
+            if getattr(self, "_just_accepted", False):
+                # 刚由菜单补全，这一次 Enter 不再当作发送
+                return
             if self.is_generating:
                 self._system("生成中…（Esc 取消当前任务后再发）")
                 return
@@ -1763,7 +2210,16 @@ if TEXTUAL_AVAILABLE:
                     self._input_history = self._input_history[-200:]
             self._hist_idx = None
 
+            if text.startswith('!'):
+                # iflow 同款：!命令 直接跑 shell
+                self._exit_home()
+                self._run_shell(text[1:].strip())
+                return
+
             if text.startswith('/'):
+                # 命令输出都写在对话区：首页态下对话区是隐藏的，先切出去，
+                # 否则用户敲完 /help、/model 之类看不到任何反馈。
+                self._exit_home()
                 self._handle_command(text)
                 return
 
@@ -1779,10 +2235,8 @@ if TEXTUAL_AVAILABLE:
         def on_textarea_changed(self, event):
             """输入框内容变化：调高度 + 斜杠命令补全提示"""
             text_area = event.text_area
-            line_count = text_area.text.count('\n') + 1
-            wrapper = self.query_one("#input-wrapper")
-            new_height = min(max(line_count + 1, 4), 12)
-            wrapper.styles.height = new_height
+            # 高度交给 CSS 的 height:auto 处理（含下面的候选菜单），
+            # 这里不再写死行数——写死会把展开的菜单裁到父容器外。
             self._update_slash_suggest(text_area.text)
 
         # ── 斜杠命令补全（opencode prompt.autocomplete 式）──
@@ -1801,20 +2255,94 @@ if TEXTUAL_AVAILABLE:
             return [n for _, n in out[:8]]
 
         def _update_slash_suggest(self, text: str):
-            """把补全候选渲染到输入提示行"""
+            """输入以 / 或 @ 开头时打开内联候选菜单（iflow 同款）"""
+            # 添加模型向导期间不弹补全菜单（输入的是参数）
+            if getattr(self, "_wiz", None):
+                try:
+                    self.query_one("#slash-menu", expect_type=SlashMenu).close()
+                except Exception:
+                    pass
+                return
             try:
-                hint = self.query_one("#input-hint")
+                menu = self.query_one("#slash-menu", expect_type=SlashMenu)
             except Exception:
                 return
-            matches = self._slash_matches(text)
-            if matches:
-                hint.update("  Tab 补全 › " + "  ".join(f"/{m}" for m in matches))
-                hint.add_class("visible")
-            else:
-                self._update_vim_mode_display()
+
+            # ── 斜杠命令：只在首行、且尚未输入参数时触发（打空格即关闭，同 iflow）──
+            if text.startswith('/') and ' ' not in text and '\n' not in text:
+                items = self._slash_items(text.lstrip('/'))
+                if items:
+                    menu.open(items, kind="slash")
+                    return
+                menu.close()
+                return
+
+            # ── @文件：取光标前最后一个 @ 开头的片段 ──
+            frag = self._at_fragment(text)
+            if frag is not None:
+                items = self._file_items(frag)
+                if items:
+                    menu.open(items, kind="at")
+                    return
+            menu.close()
+
+        def _at_fragment(self, text: str):
+            """返回正在补全的 @片段（不含 @）；不在补全状态返回 None"""
+            if '@' not in text:
+                return None
+            head = text.rsplit('@', 1)[1]
+            if ' ' in head or '\n' in head:
+                return None
+            return head
+
+        def _slash_items(self, query: str):
+            """斜杠命令候选：(名称, 说明)，按模糊分排序"""
+            scored = []
+            for name in self._command_table():
+                doc = self._cmd_docs.get(name, "") or "命令"
+                s = _fuzzy_score(query, name)
+                if s > 0:
+                    scored.append((s, (name, doc)))
+            scored.sort(key=lambda x: -x[0])
+            return [it for _, it in scored[:40]]
+
+        def _file_items(self, frag: str):
+            """@文件候选：(文件名, 相对路径)"""
+            try:
+                import os as _os
+                root = self.bridge.cwd() or _os.getcwd()
+            except Exception:
+                return []
+            skip = {'.git', 'node_modules', '__pycache__', '.venv', 'venv',
+                    'dist', 'build', '.tui_snapshots'}
+            out = []
+            f = (frag or "").replace('\\', '/').lower()
+            try:
+                for dirpath, dirnames, filenames in _os.walk(root):
+                    dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith('.')]
+                    depth = dirpath[len(root):].count(_os.sep)
+                    if depth >= 3:
+                        dirnames[:] = []
+                    for fn in filenames:
+                        rel = _os.path.relpath(_os.path.join(dirpath, fn), root).replace('\\', '/')
+                        if f and f not in rel.lower():
+                            continue
+                        out.append((fn, rel))
+                        if len(out) >= 60:
+                            break
+                    if len(out) >= 60:
+                        break
+            except Exception:
+                return []
+            out.sort(key=lambda x: (len(x[1]), x[1]))
+            return out[:40]
 
         def action_complete_slash(self):
-            """Tab：补全斜杠命令（唯一候选直接补全，多候选补公共前缀）"""
+            """Tab：接受菜单当前选中项（无菜单时退回旧的前缀补全）"""
+            menu = self._slash_menu()
+            if menu is not None and menu.is_open():
+                self.action_slash_accept()
+                return
             ta = self._user_input()
             text = ta.text
             matches = self._slash_matches(text)
@@ -1827,17 +2355,132 @@ if TEXTUAL_AVAILABLE:
                 if prefix and len(prefix) > len(text.strip().lstrip('/')):
                     ta.text = f"/{prefix}"
 
+        # ── 内联菜单交互（iflow：↑↓ 选择，回车/Tab 确认，Esc 关闭）──
+
+        def _slash_menu(self):
+            try:
+                return self.query_one("#slash-menu", expect_type=SlashMenu)
+            except Exception:
+                return None
+
+        def _slash_menu_handle_key(self, event) -> bool:
+            """菜单打开时优先吃键（↑↓ 选择 / 回车&Tab 确认 / Esc 关闭）。
+
+            必须放在所有输入框按键逻辑最前面：VimSendTextArea 会整体覆盖
+            SendTextArea 的按键处理，Esc 在那里会被 vim 模式先吃掉。
+            """
+            menu = self._slash_menu()
+            if menu is None or not menu.is_open():
+                return False
+            key = event.key
+            try:
+                if key in ("up", "down"):
+                    event.prevent_default()
+                    event.stop()
+                    self.action_slash_move(-1 if key == "up" else 1)
+                    return True
+                if key in ("enter", "\r", "\n"):
+                    # 回车 = 选中并立刻执行（否则"敲完命令没反应"）
+                    event.prevent_default()
+                    event.stop()
+                    self.action_slash_accept(execute=True)
+                    return True
+                if key == "tab":
+                    # Tab = 只补全，不执行
+                    event.prevent_default()
+                    event.stop()
+                    self.action_slash_accept(execute=False)
+                    return True
+                if key == "escape":
+                    event.prevent_default()
+                    event.stop()
+                    self.action_slash_close()
+                    return True
+            except Exception:
+                return False
+            return False
+
+        def action_slash_move(self, delta: int):
+            menu = self._slash_menu()
+            if menu is not None and menu.is_open():
+                menu.move(delta)
+
+        def action_slash_close(self):
+            menu = self._slash_menu()
+            if menu is not None and menu.is_open():
+                menu.close()
+
+        def action_slash_accept(self, execute=False):
+            """接受当前候选。
+
+            命令 → 覆写为 /name；execute=True（回车）时顺手执行，
+            execute=False（Tab）只补全留给你继续填参数。
+            文件 → 把 @片段替换为完整路径，永远不自动发送。
+            """
+            menu = self._slash_menu()
+            if menu is None or not menu.is_open():
+                return False
+            item = menu.current()
+            if item is None:
+                menu.close()
+                return False
+            name, extra = item
+            ta = self._user_input()
+            # 同一次 Enter 可能还会触发一次发送：短暂上闸，避免刚补全就被发出去
+            self._just_accepted = True
+            try:
+                self.set_timer(0.3, lambda: setattr(self, "_just_accepted", False))
+            except Exception:
+                self._just_accepted = False
+            if menu.kind() == "slash":
+                ta.text = f"/{name} "
+                menu.close()
+                if execute:
+                    ta.clear()
+                    self._run_slash_now(f"/{name}")
+                else:
+                    try:
+                        ta.move_cursor(ta.document.end)
+                    except Exception:
+                        pass
+                return True
+            text = ta.text
+            head, _, _ = text.rpartition('@')
+            ta.text = f"{head}@{extra} "
+            menu.close()
+            try:
+                ta.move_cursor(ta.document.end)
+            except Exception:
+                pass
+            return True
+
+        def _run_slash_now(self, cmd):
+            """直接执行一条命令（菜单回车的执行路径，绕开再次进菜单）"""
+            if getattr(self, "_wiz", None):
+                return
+            self._exit_home()
+            try:
+                self._handle_command(cmd)
+            except Exception as e:
+                self._error(f"命令执行失败: {e}")
+
         # ── 命令面板 / 模型切换 / 历史 / 工具折叠（opencode 体验三件套）──
 
         _cmd_docs = {
             'help': '帮助信息', 'quit': '退出', 'q': '退出', 'exit': '退出',
             'cli': '切到命令行模式', 'clear': '清屏', 'cls': '清屏',
-            'model': '切换 AI 引擎', 'engine': '切换 AI 引擎', 'about': '关于',
+            'model': '模型管理（add/rm/test/切换）', 'engine': '模型管理（同 model）', 'about': '关于',
             'status': '系统状态', 'tools': '列出工具', 'engines': '列出引擎',
+            'stats': '会话统计', 'agents': '子代理列表', 'mcp': 'MCP 服务器与工具',
+            'skills': '已加载技能', 'memory': '记忆（show/add/list）',
+            'log': '日志位置', 'copy': '复制最近回复', 'export': '导出对话',
+            'init': '生成 LIX.md',
             'tui': '已在 TUI', 'manual': '已移除(用 /model)', 'plan': 'PLAN 规划模式',
-            'build': '批准 PLAN 执行', 'sessions': '历史会话', 'session': '会话操作',
+            'build': '批准 PLAN 执行', 'chat': '工作区（列出/切换/新建）',
+            'sessions': '历史会话', 'session': '会话操作',
             'resume': '恢复会话', 'snapshot': '导出截图', 'screenshot': '导出截图',
             'vim': 'Vim 键位开关', 'sound': '提示音开关', 'palette': '打开命令面板',
+            'diff': 'Diff 显示方式',
         }
 
         def _palette_items(self):
@@ -1877,6 +2520,8 @@ if TEXTUAL_AVAILABLE:
                         self._tui_resume(str(payload))
                     elif kind == "tool":
                         self._system(f"  工具 {payload}: 在对话中直接说出需求，AI 会自动调用")
+                    elif kind == "diff":
+                        self._apply_diff_mode(str(payload))
                 except Exception as e:
                     # 面板回调绝不让异常破坏界面（否则整个 UI 卡死）
                     try:
@@ -1885,6 +2530,334 @@ if TEXTUAL_AVAILABLE:
                         pass
 
             pal.open(self._palette_items(), _on_pick)
+
+        # ── Diff 显示方式（AI 改文件后的对比，与 CLI 共用同一份配置）──
+
+        DIFF_CHOICES = (
+            ("弹窗显示", "修改前后各开一个终端窗口并排看（需要可用的终端）"),
+            ("主终端内显示", "直接把 +/− 差异画在对话区（SSH 也正常，推荐）"),
+            ("关闭", "AI 改完文件不弹对比"),
+        )
+
+        def _diff_mode(self):
+            """当前 diff 显示方式：popup / inline / off；未配置返回 None"""
+            try:
+                from .config import get_system_config
+                v = get_system_config('diff_display', None)
+                if v in ('popup', 'inline', 'off'):
+                    return v
+                b = get_system_config('diff_popup_mode', None)
+                if b is None:
+                    return None
+                return 'popup' if b else 'inline'
+            except Exception:
+                return None
+
+        def _diff_label(self, mode):
+            return {'popup': '弹窗显示', 'inline': '主终端内显示', 'off': '关闭'}.get(mode, '未配置')
+
+        def _apply_diff_mode(self, mode):
+            """写入配置并同步到 code_editor 插件（CLI 与 TUI 共用）"""
+            mode = (mode or '').lower()
+            if mode not in ('popup', 'inline', 'off'):
+                return
+            plugin = None
+            try:
+                plugin = self.cli._get_code_editor_plugin()
+            except Exception:
+                plugin = None
+            if plugin is not None:
+                try:
+                    plugin.diff_popup_mode = (mode == 'popup')
+                    plugin.diff_popup_enabled = (mode != 'off')
+                except Exception:
+                    pass
+            try:
+                from .config import set_system_config
+                set_system_config('diff_popup_mode', mode == 'popup')
+                set_system_config('diff_display', mode)
+            except Exception as e:
+                self._error(f"保存配置失败: {e}")
+            tip = "" if mode != 'popup' else "  （弹窗不可用时请改用「主终端内显示」）"
+            self._system(f"Diff 显示方式: {self._diff_label(mode)}{tip}")
+            # 首页态下对话区是隐藏的，把结果临时顶到提示行上，保证立即可见
+            if getattr(self, "_home_active", False):
+                self._home_tip_override = f"Diff 显示方式已设为：{self._diff_label(mode)}"
+                try:
+                    self._render_home()
+                except Exception:
+                    pass
+
+        def _open_diff_picker(self, first_run=False):
+            """用命令面板做选择器，避免 ModalScreen 的剪枝死锁"""
+            pal = self.query_one(CommandPalette)
+            cur = self._diff_mode()
+            modes = ('popup', 'inline', 'off')
+            items = []
+            for (label, desc), mode in zip(self.DIFF_CHOICES, modes):
+                mark = "（当前）" if mode == cur else ""
+                items.append((label, desc + mark, "diff", mode))
+
+            def _on_pick(pick):
+                if not pick:
+                    return
+                try:
+                    self._apply_diff_mode(str(pick[3]))
+                except Exception as e:
+                    self._error(f"设置失败: {e}")
+
+            title = ("  Diff 显示方式 · 首次配置  │  选择后按回车保存，之后可用 /diff 修改"
+                     if first_run else
+                     "  Diff 显示方式  │  ↑↓ 选择  回车保存  Esc 取消")
+            pal.open(items, _on_pick, title=title, placeholder="输入关键字过滤…")
+
+        def _maybe_diff_setup(self):
+            """首次运行：交互式完成 diff 显示方式的快捷配置"""
+            if self._diff_mode() is not None:
+                return
+            if not self._code_editor_available():
+                return
+            self._open_diff_picker(first_run=True)
+
+        def _code_editor_available(self):
+            try:
+                return self.cli._get_code_editor_plugin() is not None
+            except Exception:
+                return False
+
+        def _tui_diff(self, args):
+            """/diff [popup|inline|off]：查看或修改 diff 显示方式"""
+            args = (args or "").strip().lower()
+            if not self._code_editor_available():
+                self._error("code_editor 插件未加载，无法设置 diff 显示方式")
+                return
+            if not args:
+                cur = self._diff_mode()
+                self._system(f"当前 Diff 显示: {self._diff_label(cur)}")
+                self._open_diff_picker()
+                return
+            mapping = {
+                'popup': 'popup', '1': 'popup', '弹窗': 'popup',
+                'inline': 'inline', '2': 'inline', '内联': 'inline', '主终端': 'inline',
+                'off': 'off', '0': 'off', '关': 'off', '关闭': 'off',
+            }
+            mode = mapping.get(args)
+            if mode is None:
+                self._error("用法: /diff [popup|inline|off]")
+                return
+            self._apply_diff_mode(mode)
+
+        # ── 设置类命令：敲命令直接进 TUI 选择器（复用命令面板浮层）──
+
+        def _open_picker(self, title, items, cb):
+            """统一的选择器入口；Esc 取消 = cb(None)，不会误改任何设置"""
+            pal = self.query_one(CommandPalette)
+            if pal.is_open():
+                pal.close(None)
+            pal.open(items, cb, title=title, placeholder="输入关键字过滤…")
+
+        def _open_model_picker(self):
+            models, current = self._model_registry()
+            items = []
+            for m in models:
+                mark = "● " if m.get("name") == current else "  "
+                items.append((f"{mark}{m.get('name')}",
+                              f"{m.get('model')} @ {m.get('base_url')}  {self._caps_text(m)}",
+                              "model", m.get("name")))
+            items.append(("＋ 添加模型…", "填写参数 → 测试连接 → 确认 → 保存", "model_add", ""))
+            if models:
+                items.append(("◇ 测试当前模型", "对当前模型重测连通性", "model_test", ""))
+                items.append(("－ 删除模型…", "选择要删除的模型", "model_rm", ""))
+
+            def _cb(pick):
+                if not pick:
+                    return
+                kind, payload = pick[2], pick[3]
+                if kind == "model":
+                    self._switch_model(str(payload))
+                elif kind == "model_add":
+                    self.action_model_add()
+                elif kind == "model_test":
+                    self._test_model("")
+                elif kind == "model_rm":
+                    self._open_model_remove_picker()
+
+            self._open_picker("  模型  │  ↑↓ 选择  回车执行  Esc 取消", items, _cb)
+
+        def _open_model_remove_picker(self):
+            models, _ = self._model_registry()
+            if not models:
+                self._system("还没有配置模型")
+                return
+            items = [(m.get("name"), f"{m.get('model')} @ {m.get('base_url')}", "rm", m.get("name"))
+                     for m in models]
+
+            def _cb(pick):
+                if pick:
+                    self._remove_model(str(pick[3]))
+
+            self._open_picker("  删除模型  │  ↑↓ 选择  回车删除  Esc 取消", items, _cb)
+
+        def _open_vim_picker(self):
+            on = bool(getattr(self._user_input(), "vim_enabled", True))
+            items = [
+                ("开", "Esc 在 NORMAL / INSERT 间切换" + ("（当前）" if on else ""), "vim", True),
+                ("关", "普通输入框" + ("" if on else "（当前）"), "vim", False),
+            ]
+
+            def _cb(pick):
+                if pick:
+                    self._set_vim(bool(pick[3]))
+
+            self._open_picker("  Vim 键位  │  ↑↓ 选择  回车保存  Esc 取消", items, _cb)
+
+        def _set_vim(self, on):
+            ta = self._user_input()
+            ta.vim_enabled = bool(on)
+            self._system("Vim 键位: 开（Esc 在 NORMAL/INSERT 间切换）" if on
+                         else "Vim 键位: 关（普通输入）")
+            self._update_vim_mode_display()
+
+        def _open_sound_picker(self):
+            try:
+                from .notify_sound import is_enabled
+                on = bool(is_enabled())
+            except Exception:
+                on = False
+            items = [
+                ("开", "完成 / 待确认 / 开工 三种提示音" + ("（当前）" if on else ""), "snd", True),
+                ("关", "静音" + ("" if on else "（当前）"), "snd", False),
+            ]
+
+            def _cb(pick):
+                if pick:
+                    self._set_sound(bool(pick[3]))
+
+            self._open_picker("  提示音  │  ↑↓ 选择  回车保存  Esc 取消", items, _cb)
+
+        def _set_sound(self, on):
+            try:
+                from .notify_sound import set_enabled, play
+                set_enabled(bool(on))
+                self._system(f"提示音: {'开' if on else '关'}"
+                             + ("（完成=成就音/待确认=气泡音/开工=发现音）" if on else ""))
+                if on:
+                    play("done")
+            except Exception as e:
+                self._error(f"提示音设置失败: {e}")
+
+        def _open_mode_picker(self):
+            cur = self._mode_name()
+            labels = {"smart": self.MODE_SMART, "yolo": self.MODE_YOLO, "plan": self.MODE_PLAN}
+            descs = {
+                "smart": "按 AI 风险分析决定是否放行工具",
+                "yolo": "所有工具直接执行，不再询问",
+                "plan": "只读调研，写操作等 /build 批准",
+            }
+            items = []
+            for key in ("smart", "yolo", "plan"):
+                mark = "（当前）" if labels[key] == cur else ""
+                items.append((labels[key], descs[key] + mark, "mode", key))
+
+            def _cb(pick):
+                if pick:
+                    self._set_mode(labels[pick[3]])
+                    self._system(f"模式: {self._mode_name()}")
+
+            self._open_picker("  模式  │  ↑↓ 选择  回车切换  Esc 取消", items, _cb)
+
+        # ── 思考挡位（运行时切换当前模型的 reasoning_effort）──
+
+        def _think_cmd(self, args):
+            """/think [挡位] —— 查看或切换当前模型的思考挡位"""
+            models, current = self._model_registry()
+            entry = next((m for m in models if m.get("name") == current), None)
+            if entry is None:
+                self._error("还没有当前模型，先 /model add 添加")
+                return
+            if not entry.get("thinking"):
+                self._error(f"当前模型 {current} 未标记为支持思考；"
+                            f"重新 /model add 或改 config.json 的 thinking 字段")
+                return
+            levels = entry.get("thinking_levels") or []
+            cur = entry.get("thinking_default") or (levels[0] if levels else "")
+            arg = (args or "").strip().lower()
+            if arg:
+                if levels and arg not in levels:
+                    self._error(f"该模型只声明了挡位: {', '.join(levels)}")
+                    return
+                self._set_thinking_level(current, arg)
+                return
+            if not levels:
+                self._system(f"{current} 支持思考，但没声明挡位；用 /think <挡位名> 直接指定")
+                return
+            items = [(lv, "（当前）" if lv == cur else "", "think", lv) for lv in levels]
+
+            def _cb(pick):
+                if pick:
+                    self._set_thinking_level(current, str(pick[3]))
+
+            self._open_picker(f"  {current} 的思考挡位  │  ↑↓ 选择  回车保存  Esc 取消",
+                              items, _cb)
+
+        def action_cycle_thinking(self):
+            """Ctrl+T 切思考：
+               ① 模型声明了挡位 → 循环切挡位（写盘）
+               ② 只声明支持思考、没给挡位 → 开关思考
+               ③ 没勾选思考 → 静默忽略（状态栏也不显示思考段）"""
+            models, current = self._model_registry()
+            entry = next((m for m in models if m.get("name") == current), None)
+            if entry is None or not entry.get("thinking"):
+                return
+            levels = entry.get("thinking_levels") or []
+            if levels:
+                cur = entry.get("thinking_default") or levels[0]
+                try:
+                    nxt = levels[(levels.index(cur) + 1) % len(levels)]
+                except ValueError:
+                    nxt = levels[0]
+                self._set_thinking_level(current, nxt)
+                self._update_footer()
+                return
+            eng = getattr(self.cli, "current_engine", None)
+            if eng is not None:
+                eng.thinking_on = not bool(getattr(eng, "thinking_on", True))
+                self._ok(f"思考：{'开' if eng.thinking_on else '关'}")
+            self._update_footer()
+
+        def _thinking_footer_text(self):
+            """状态栏里的思考段：只有启用时才有值"""
+            models, current = self._model_registry()
+            entry = next((m for m in models if m.get("name") == current), None)
+            if entry is None or not entry.get("thinking"):
+                return ""
+            levels = entry.get("thinking_levels") or []
+            if levels:
+                lv = entry.get("thinking_default") or levels[0]
+                return f" 思考:{lv}"
+            eng = getattr(self.cli, "current_engine", None)
+            if eng is not None and not bool(getattr(eng, "thinking_on", True)):
+                return " 思考:关"
+            return " 思考:开"
+
+        def _set_thinking_level(self, name, level):
+            """写回注册表并把新挡位同步到当前连接"""
+            try:
+                from .model_registry import add_model
+                models, _ = self._model_registry()
+                entry = next((m for m in models if m.get("name") == name), None)
+                if entry is None:
+                    self._error(f"未找到模型 {name}")
+                    return
+                entry = dict(entry)
+                entry["thinking_default"] = level
+                add_model(entry)
+                eng = getattr(self.cli, "current_engine", None)
+                if eng is not None and getattr(eng, "name", None) == name:
+                    eng.thinking_level = level
+                self._ok(f"{name} 的思考挡位 → {level}")
+            except Exception as e:
+                self._error(f"设置失败: {e}")
 
         def action_cycle_model(self):
             """f2：循环切换引擎（opencode model_cycle_recent）"""
@@ -1943,9 +2916,18 @@ if TEXTUAL_AVAILABLE:
                 'cli': lambda a="": self._switch_cli(),
                 'clear': lambda a="": self.action_clear(),
                 'cls': lambda a="": self.action_clear(),
-                'model': lambda a="": self._switch_model(a),
-                'engine': lambda a="": self._switch_model(a),
-                'about': lambda a="": self._system(f" Lix CLI v{VERSION} - 智能编程助手"),
+                'model': lambda a="": self._model_cmd(a),
+                'engine': lambda a="": self._model_cmd(a),
+                'about': lambda a="": self._about_cmd(),
+                'stats': lambda a="": self._stats_cmd(a),
+                'agents': lambda a="": self._agents_cmd(a),
+                'mcp': lambda a="": self._mcp_cmd(a),
+                'skills': lambda a="": self._skills_cmd(a),
+                'memory': lambda a="": self._memory_cmd(a),
+                'log': lambda a="": self._log_cmd(),
+                'copy': lambda a="": self._copy_cmd(a),
+                'export': lambda a="": self._export_cmd(a),
+                'init': lambda a="": self._init_cmd(),
                 'status': lambda a="": self._show_status(),
                 'tools': lambda a="": self._show_tools(),
                 'engines': lambda a="": self._show_engines(),
@@ -1953,13 +2935,16 @@ if TEXTUAL_AVAILABLE:
                 'manual': lambda a="": self._handle_manual(a),
                 'plan': lambda a="": self._tui_plan(a),
                 'build': lambda a="": self._tui_build(),
+                'chat': lambda a="": self._tui_chat(a),
                 'sessions': lambda a="": self._tui_sessions(),
                 'session': lambda a="": self._tui_session(a),
                 'resume': lambda a="": self._tui_resume(a),
                 'snapshot': lambda a="": self._save_screenshot(),
                 'screenshot': lambda a="": self._save_screenshot(),
-                'vim': lambda a="": self._toggle_vim(),
-                'sound': lambda a="": self._toggle_sound(),
+                'vim': lambda a="": self._toggle_vim(a),
+                'diff': lambda a="": self._tui_diff(a),
+                'think': lambda a="": self._think_cmd(a),
+                'sound': lambda a="": self._toggle_sound(a),
                 'palette': lambda a="": self.action_command_palette(),
             }
 
@@ -1979,39 +2964,111 @@ if TEXTUAL_AVAILABLE:
                     result = self.cli.liugin_commands[name](args)
                     if result:
                         self._system(result[:500])
+                    else:
+                        # 无返回值的插件命令也要给个回执，避免"敲完没反应"
+                        self._system(f"已执行插件命令: /{name} {args}".rstrip())
                 except Exception as e:
                     self._error(f"插件命令失败: {e}")
                 return
             # 未知命令转发给 cli 完整路由（/agent /providers /chat 等）
             self._forward_to_cli(cmd)
 
+        # ── 分节卡片：仿 iflow 的帮助版式（标题 + 圆角框 + 每行 `名称 - 说明`）──
+
+        def _card(self, title, rows, key_style=None, sep=" - "):
+            """rows = [(名称, 说明), ...]；返回一个带边框的 rich Panel。
+
+            sep 用 " - " 是 iflow 的列表写法（/help、/tools）；
+            key–value 表（/about、/status）用空格分隔，跟 iflow 一致。"""
+            from rich.panel import Panel
+            from rich.table import Table
+            key_style = key_style or _Theme.ACCENT
+
+            grid = Table.grid(padding=(0, 0))
+            grid.add_column(style=key_style, no_wrap=True)
+            grid.add_column(style=_Theme.BORDER, no_wrap=True)
+            grid.add_column(style=_Theme.TEXT, no_wrap=True)
+            for name, desc in rows:
+                grid.add_row("  " + name, (sep if desc else ""), desc)
+
+            return Panel(
+                grid,
+                title=f" {title} ",
+                title_align="left",
+                border_style=_Theme.BORDER,
+                padding=(0, 1),
+                expand=True,
+            )
+
+        def _card_body(self, role, title, rows):
+            """iflow 的写法：像聊天消息一样挂在对话区"""
+            self._add_renderable(self._card(title, rows))
+
         def _show_help(self):
-            help_text = """   命令:
-  /help          帮助信息      /palette  命令面板
-  /quit          退出          /cli      切命令行
-  /model <引擎>  切换 AI 引擎  /engines  列出引擎
-  /tools         列出工具      /status   系统状态
-  /clear         清屏          /vim      开关 Vim 键位
-  /sessions      历史会话      /resume   恢复会话
-  /plan /build   PLAN 规划/批准
-
-  ⌨  快捷键 (opencode 对标):
-  Ctrl+X 前缀: n 新会话  c 压缩  x 导出  q 退出  m 模型  l 会话  ? 帮助
-  Ctrl+P     命令面板(模糊搜)  F2       循环换模型
-  F3/↑↓     历史输入翻找      F4       工具调用折叠
-  Ctrl+O     PLAN 开关         Ctrl+N   新对话
-  Ctrl+L     清屏              F1       侧栏
-  回车发送   Shift+回车换行    Esc      取消生成
-  Ctrl+F/B   翻页下/上         Ctrl+D/U 半页下/上
-  Ctrl+Space 焦点切换          i        聚焦并输入
-  输入 / 开头 Tab 补全命令
-
-  VIM 输入(默认开): 输入框内 Esc 进普通模式
-    h j k l  移动    w/b  跳词    0/$  行首/行尾
-    i a o    插入/追加/换行      I A O  行首/行尾/上方
-    dd 删行   x 删字   u 撤销     gg/G 文首/文尾
-    普通模式下 回车 = 下移一行"""
-            self._system(help_text)
+            """帮助：分节卡片（命令 / 快捷键 / Vim / 斜杠与 @），不再堆成一坨"""
+            command_rows = [
+                ("/help", "帮助（分节卡片）"),
+                ("/model", "模型：切换 / 添加 / 测连 / 删除"),
+                ("/plan", "模式：智能 / YOLO / 计划"),
+                ("/diff", "Diff 显示方式"),
+                ("/vim", "Vim 键位开关"),
+                ("/sound", "提示音开关"),
+                ("/status", "系统状态"),
+                ("/stats", "会话统计"),
+                ("/tools", "可用工具"),
+                ("/agents", "子代理"),
+                ("/mcp", "MCP 服务器与工具"),
+                ("/skills", "已加载技能"),
+                ("/memory", "记忆：show / add / list"),
+                ("/chat", "工作区：列出 / 切换 / 新建对话目录"),
+                ("/sessions", "历史会话"),
+                ("/copy", "复制最近回复"),
+                ("/export", "导出对话"),
+                ("/init", "生成 LIX.md"),
+                ("/log", "日志位置"),
+                ("/snapshot", "导出当前界面"),
+                ("/clear", "清屏"),
+                ("/quit", "退出"),
+            ]
+            key_rows = [
+                ("Ctrl+P", "命令面板"),
+                ("F2", "换模型"),
+                ("F3", "历史输入"),
+                ("F4", "工具折叠"),
+                ("Shift+Tab / Alt+M", "切换模式"),
+                ("Ctrl+O", "计划模式"),
+                ("Ctrl+T", "切思考挡位"),
+                ("Ctrl+N", "新对话"),
+                ("Ctrl+L", "清屏"),
+                ("F1", "侧栏"),
+                ("Esc", "取消 / 关闭"),
+                ("Shift+Enter", "换行"),
+                ("Enter", "发送"),
+            ]
+            input_rows = [
+                ("/", "命令候选菜单"),
+                ("@", "文件候选菜单"),
+                ("↑ ↓", "菜单选择 / 空输入时翻历史"),
+                ("Tab", "补全候选，不执行"),
+            ]
+            vim_rows = [
+                ("hjkl", "移动"),
+                ("w / b", "按词跳"),
+                ("0 / $", "行首 / 行尾"),
+                ("gg / G", "文首 / 文末"),
+                ("i a o", "插入 / 追加 / 换行"),
+                ("dd / x", "删行 / 删字"),
+                ("u", "撤销"),
+                ("Esc", "进入普通模式"),
+            ]
+            for title, rows, style in (
+                ("命令", command_rows, _Theme.ACCENT),
+                ("输入", input_rows, _Theme.ACCENT2),
+                ("快捷键", key_rows, _Theme.ACCENT2),
+                ("Vim 输入（默认开）", vim_rows, _Theme.SUCCESS),
+            ):
+                self._add_renderable(self._card(title, rows, style))
+            self._system("提示：设置类命令（/model /plan /vim /sound /diff）敲下去会直接打开面板")
 
         def _handle_manual(self, args):
             """/manual 已随引擎架构删除（一切模型皆 OpenAI 格式）"""
@@ -2026,46 +3083,741 @@ if TEXTUAL_AVAILABLE:
         def _switch_model(self, name):
             name = name.strip()
             if not name:
-                self._show_engines()
+                self._show_models()
                 return
-            if self.bridge.switch_engine(name):
+            eng = getattr(self.cli, "current_engine", None)
+            ok = False
+            try:
+                ok = bool(eng is not None and eng.set_registry_model(name))
+            except Exception:
+                ok = False
+            if not ok:
+                ok = bool(self.bridge.switch_engine(name))
+            if ok:
                 self._system(f"已切换到: {name}")
                 self._update_sidebar()
-                self._update_header()
+                self._update_footer()
             else:
-                self._error(f"未找到引擎: {name}")
+                self._error(f"未找到模型: {name}（/model 查看列表）")
+
+        # ── 模型管理（主流 harness 流程：添加 → 填参数 → 测连 → 确认）──
+
+        WIZ_FIELDS = (
+            ("name", "① 名称", None),
+            ("base_url", "② base_url", None),
+            ("api_key", "③ api_key", ""),
+            ("model", "④ model", None),
+            ("max_input", "⑤ 上下文（K）", "128"),
+            ("max_output", "⑥ 最大输出 token", "4096"),
+        )
+
+        # 能力开关（图片/视频/音频）在向导里用编号勾选，不再逐个问 y/n
+        WIZ_CAPS = (
+            ("image_input", "图片输入"),
+            ("video_input", "视频输入"),
+            ("audio_input", "音频输入"),
+        )
+        WIZ_TOTAL_STEPS = 7   # 6 个参数 + 1 次能力勾选（思考挡位算能力内部）
+
+        # 思考挡位候选（与 model_registry.THINKING_LEVEL_CANDIDATES 一致）
+        THINKING_CANDIDATES = ("minimal", "low", "medium", "high")
+
+        def _model_cmd(self, args):
+            """/model —— 无参列清单；add 走进四步添加；rm/test 子命令；其余当切换"""
+            a = (args or "").strip()
+            if not a:
+                # 敲 /model 直接进选择器；/model list 看纯文本清单
+                self._open_model_picker()
+                return
+            if a in ("list", "ls"):
+                self._show_models()
+                return
+            parts = a.split(maxsplit=1)
+            cmd, rest = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
+            if cmd in ("add", "new", "新增", "+"):
+                self.action_model_add()
+                return
+            if cmd in ("rm", "remove", "del", "删除"):
+                self._remove_model(rest)
+                return
+            if cmd in ("test", "check", "测"):
+                self._test_model(rest)
+                return
+            self._switch_model(a)
+
+        def _model_registry(self):
+            eng = getattr(self.cli, "current_engine", None)
+            if eng is None:
+                return [], None
+            try:
+                models, current = eng.list_registry_models()
+                return models, current
+            except Exception:
+                return [], None
+
+        def _caps_text(self, m):
+            """能力简写：图/视/音/思(挡位)"""
+            caps = "".join(c for c, on in (("图", m.get("image_input")),
+                                           ("视", m.get("video_input")),
+                                           ("音", m.get("audio_input"))) if on)
+            if m.get("thinking"):
+                lv = m.get("thinking_default") or ""
+                caps += "思" + (f"({lv})" if lv else "")
+            return caps or "文本"
+
+        def _show_models(self):
+            models, current = self._model_registry()
+            if not models:
+                self._system("  还没有配置模型。用 /model add 添加（填 OpenAI 兼容参数 → 测连 → 确认）")
+                return
+            rows = []
+            for m in models:
+                mark = "● " if m.get("name") == current else "  "
+                desc = (f"{m.get('model')} @ {m.get('base_url') or '无 base_url'}  "
+                        f"上下文 {format_context_k(m.get('max_input'))}/出 {m.get('max_output')} "
+                        f"{self._caps_text(m)}")
+                rows.append((mark + str(m.get("name")), desc))
+            self._add_renderable(self._card("已配置模型", rows))
+
+        def _remove_model(self, name):
+            if not name:
+                self._error("用法: /model rm <名称>")
+                return
+            eng = getattr(self.cli, "current_engine", None)
+            ok = False
+            try:
+                ok = bool(eng is not None and eng.remove_model(name))
+            except Exception:
+                ok = False
+            if ok:
+                self._system(f"已删除模型: {name}")
+                self._update_footer()
+            else:
+                self._error(f"未找到模型: {name}")
+
+        def _test_model(self, name):
+            models, current = self._model_registry()
+            target = name or current
+            entry = next((m for m in models if m.get("name") == target), None)
+            if entry is None:
+                self._error(f"未找到模型: {target or '(空)'}")
+                return
+            self._system(f"测试 {entry.get('name')} …  {entry.get('base_url')} → {entry.get('model')}")
+            self.run_worker(self._run_model_test(entry), exclusive=True)
+
+        async def _run_model_test(self, entry):
+            try:
+                loop = asyncio.get_running_loop()
+                from .model_registry import test_model_connection
+                r = await loop.run_in_executor(None, lambda: test_model_connection(entry, timeout=12))
+                for line in self._format_test_result(r):
+                    self.call_after_refresh(self._system, line)
+            except Exception as e:
+                self.call_after_refresh(self._error, f"测试失败: {e}")
+
+        # ── 四步添加向导（逐项提问，回车提交）──
+
+        def action_model_add(self):
+            if getattr(self, "_wiz", None):
+                self._system("已在添加流程中：继续输入，或输入 cancel 取消")
+                return
+            self._wiz = {"i": 0, "data": {}}
+            self._exit_home()
+            self._wiz_card = None
+            self._wiz_prompt()
+
+        # 每一步的补充说明（卡片第二行）
+        _WIZ_HINTS = {
+            "name": "本机显示名，切换模型时用它",
+            "base_url": "OpenAI 兼容根地址，本地 Ollama 填 http://localhost:11434/v1",
+            "api_key": "本地服务可留空，直接回车跳过",
+            "model": "上游真实模型名，如 gpt-4o / deepseek-chat",
+            "max_input": "单位 K，回车用默认 128（即 128K）",
+            "max_output": "单位 token，回车用默认 4096",
+        }
+
+        def _wiz_panel(self):
+            """把向导渲染成一张卡片：步骤点 + 已填摘要 + 当前问题"""
+            from rich.panel import Panel
+            from rich.text import Text
+
+            i = self._wiz.get("i", 0)
+            total = self.WIZ_TOTAL_STEPS
+            data = self._wiz.get("data", {})
+
+            body = Text()
+            if isinstance(i, int):
+                dots = "●" * i + "○" * max(0, total - i)
+                body.append(f" 第 {i + 1} 步，共 {total} 步  ", style=_Theme.TEXT)
+                body.append(dots + "\n\n", style=_Theme.ACCENT)
+            else:  # caps / levels / testing / confirm
+                body.append(f" 共 {total} 步  参数已填完\n\n", style=_Theme.TEXT)
+
+            # 已填字段摘要（键对齐）
+            labels = {"name": "名称", "base_url": "地址", "api_key": "密钥",
+                      "model": "模型", "max_input": "最大输入", "max_output": "最大输出"}
+            filled = [(labels.get(k, k), v) for k, v in data.items()
+                      if k in labels]
+            if filled:
+                width = max(len(k) for k, _ in filled)
+                for k, v in filled:
+                    if k == "最大输入" and isinstance(v, int):
+                        shown = format_context_k(v)
+                    elif k == "密钥" and v:
+                        shown = "已填写"
+                    else:
+                        shown = v if v != "" else "（空）"
+                    body.append(" " + k.ljust(width) + "  ", style=_Theme.BORDER)
+                    body.append(str(shown) + "\n", style=_Theme.TEXT)
+                body.append("\n")
+
+            if isinstance(i, int) and i < len(self.WIZ_FIELDS):
+                key, label, _default = self.WIZ_FIELDS[i]
+                body.append(" " + label + "\n", style=f"bold {_Theme.ACCENT}")
+                body.append(" " + self._WIZ_HINTS.get(key, "") + "\n", style=_Theme.BORDER)
+                body.append("\n 回车确认 · 输入 cancel 取消", style=_Theme.BORDER)
+            elif i == "caps":
+                body.append(" 能力（输入编号勾选，可多选，如 1,2；回车进入下一步）\n\n",
+                            style=f"bold {_Theme.ACCENT}")
+                for n, (key, label) in enumerate(self.WIZ_CAPS, 1):
+                    on = bool(data.get(key))
+                    mark = "●" if on else "○"
+                    body.append(f"  {n}. {label:<8}", style=_Theme.BORDER)
+                    body.append(f"{mark} {'开' if on else '关'}\n",
+                                style=_Theme.SUCCESS if on else _Theme.TEXT_MUTED)
+                think = bool(data.get("thinking"))
+                body.append(f"  4. {'思考':<8}", style=_Theme.BORDER)
+                body.append(f"{'● 开' if think else '○ 关'}\n",
+                            style=_Theme.SUCCESS if think else _Theme.TEXT_MUTED)
+            elif i == "levels":
+                body.append(" 思考挡位（勾选这个模型支持的，第一个作为默认）\n\n",
+                            style=f"bold {_Theme.ACCENT}")
+                chosen = set(data.get("thinking_levels") or [])
+                for n, lv in enumerate(self.THINKING_CANDIDATES, 1):
+                    mark = "●" if lv in chosen else "○"
+                    body.append(f"  {n}. {lv:<8}", style=_Theme.BORDER)
+                    body.append(f"{mark}\n",
+                                style=_Theme.SUCCESS if lv in chosen else _Theme.TEXT_MUTED)
+                body.append("\n 输入编号（如 2,3）或挡位名（low,high）；回车用全部候选",
+                            style=_Theme.BORDER)
+            elif i == "testing":
+                body.append(" 正在测试连接…\n", style=_Theme.ACCENT)
+            elif i == "confirm":
+                body.append(" 测连完成，见下方结果\n", style=_Theme.BORDER)
+
+            return Panel(body, title=" 添加模型 ", title_align="left",
+                         border_style=_Theme.BORDER, padding=(0, 1), expand=True)
+
+        def _wiz_prompt(self):
+            """刷新那张卡片（同一张卡原地更新，不堆消息）"""
+            i = self._wiz.get("i", 0)
+            panel = self._wiz_panel()
+            card = getattr(self, "_wiz_card", None)
+            if card is not None:
+                try:
+                    card.update(panel)
+                    return
+                except Exception:
+                    self._wiz_card = None
+            self._wiz_card = MessageBubble(panel, classes="msg-ai")
+            self._append(self._wiz_card)
+
+        def _wiz_submit(self, text):
+            wiz = self._wiz
+            val = (text or "").strip()
+            if val.lower() in ("cancel", "esc", "取消", "q"):
+                self._wiz = None
+                self._wiz_card = None
+                self._system("已取消添加模型")
+                return
+
+            i = wiz.get("i", 0)
+            if i == "confirm":
+                self._wiz_confirm(val)
+                return
+            if i == "caps":
+                self._wiz_caps(val)
+                return
+            if i == "levels":
+                self._wiz_levels(val)
+                return
+
+            key, label, default = self.WIZ_FIELDS[i]
+            if not val and default is not None:
+                val = default
+            if key == "base_url":
+                if not val:
+                    self._error("base_url 不能为空，请重新输入")
+                    return
+                if not val.startswith(("http://", "https://")):
+                    self._error("base_url 需以 http:// 或 https:// 开头，请重新输入")
+                    return
+                val = val.rstrip("/")
+            elif key in ("name", "model") and not val:
+                self._error("该项不能为空，请重新输入")
+                return
+            elif key == "max_input":
+                tokens = parse_context_k(val)  # 空值按 128K 兜底
+                if tokens is None:
+                    self._error("上下文需填数字，单位 K（如 128 表示 128K），请重新输入")
+                    return
+                val = tokens
+            elif key == "max_output":
+                if not val.isdigit():
+                    self._error("最大输出需填整数（token），请重新输入")
+                    return
+                val = int(val)
+
+            wiz["data"][key] = val
+            wiz["i"] = i + 1
+            if wiz["i"] >= len(self.WIZ_FIELDS):
+                wiz["i"] = "caps"          # 参数填完 → 勾能力 → 思考挡位 → 测连
+                self._wiz_prompt()
+            else:
+                self._wiz_prompt()
+
+        def _wiz_caps(self, val):
+            """第 7 步：按编号切换能力开关（1 图片 / 2 视频 / 3 音频 / 4 思考）"""
+            data = self._wiz["data"]
+            text = (val or "").strip().replace("，", ",")
+            if text:
+                keys = [k for k, _ in self.WIZ_CAPS] + ["thinking"]
+                for token in text.replace(" ", ",").split(","):
+                    token = token.strip()
+                    if not token:
+                        continue
+                    if token.isdigit():
+                        idx = int(token) - 1
+                        if 0 <= idx < len(keys):
+                            data[keys[idx]] = not bool(data.get(keys[idx]))
+                    elif token in ("图片", "image"):
+                        data["image_input"] = not data.get("image_input")
+                    elif token in ("视频", "video"):
+                        data["video_input"] = not data.get("video_input")
+                    elif token in ("音频", "audio"):
+                        data["audio_input"] = not data.get("audio_input")
+                    elif token in ("思考", "thinking"):
+                        data["thinking"] = not data.get("thinking")
+                self._wiz_prompt()
+                return
+            # 回车：进下一步
+            if data.get("thinking"):
+                self._wiz["i"] = "levels"
+                self._wiz_prompt()
+                return
+            data["thinking_levels"] = []
+            data["thinking_default"] = ""
+            self._wiz["i"] = "testing"
+            self._wiz_prompt()
+            self.run_worker(self._wiz_test(), exclusive=True)
+
+        def _wiz_levels(self, val):
+            """第 8 步：勾选思考挡位（编号或名字；回车 = 全部候选，默认取第一个）"""
+            data = self._wiz["data"]
+            text = (val or "").strip().replace("，", ",")
+            if not text:
+                levels = list(self.THINKING_CANDIDATES)
+            else:
+                levels = []
+                for token in text.replace(" ", ",").split(","):
+                    token = token.strip()
+                    if not token:
+                        continue
+                    if token.isdigit():
+                        idx = int(token) - 1
+                        if 0 <= idx < len(self.THINKING_CANDIDATES):
+                            levels.append(self.THINKING_CANDIDATES[idx])
+                    else:
+                        levels.append(token.lower())
+            # 去重保序
+            seen, uniq = set(), []
+            for lv in levels:
+                if lv not in seen:
+                    seen.add(lv)
+                    uniq.append(lv)
+            data["thinking_levels"] = uniq
+            data["thinking_default"] = uniq[0] if uniq else ""
+            self._wiz["i"] = "testing"
+            self._wiz_prompt()
+            self.run_worker(self._wiz_test(), exclusive=True)
+
+        async def _wiz_test(self):
+            data = self._wiz.get("data", {})
+            try:
+                loop = asyncio.get_running_loop()
+                from .model_registry import test_model_connection
+                r = await loop.run_in_executor(
+                    None, lambda: test_model_connection(data, timeout=12))
+            except Exception as e:
+                r = {"ok": False, "latency_ms": 0, "error": f"测试异常: {e}",
+                     "models_ok": False, "hint": ""}
+            if self._wiz is None:
+                return
+            self._wiz["result"] = r
+            self._wiz["i"] = "confirm"
+            # 卡片原地切到"已填完 + 结果"
+            self.call_after_refresh(self._wiz_prompt)
+            for line in self._format_test_result(r):
+                self.call_after_refresh(self._system, line)
+            if r.get("ok"):
+                self.call_after_refresh(
+                    self._system, "保存并切换到这个模型？ [Y/n]（y 保存 · n 放弃 · r 重填）")
+            else:
+                self.call_after_refresh(
+                    self._system, "未连通：[r] 重填参数 · [e] 仍然保存 · [n] 放弃")
+
+        def _wiz_confirm(self, val):
+            wiz = self._wiz
+            v = (val or "").strip().lower()
+            if v in ("r", "retry", "重填"):
+                self._wiz = {"i": 0, "data": {}}
+                self._wiz_card = None
+                self._system("重新填写参数")
+                self._wiz_prompt()
+                return
+            result = wiz.get("result") or {}
+            if v in ("e", "force", "强行", "仍然保存"):
+                pass
+            elif v in ("n", "no", "q", "放弃"):
+                self._wiz = None
+                self._wiz_card = None
+                self._system("已放弃（未保存）")
+                return
+            elif v in ("", "y", "yes", "保存"):
+                if not result.get("ok") and v == "":
+                    # 未连通时回车不当作默认保存，避免误存
+                    self._error("未连通：输入 e 仍然保存，或 r 重填，或 n 放弃")
+                    return
+            else:
+                self._error("请输入 y（保存）/ n（放弃）/ r（重填）/ e（未连通也保存）")
+                return
+
+            data = dict(wiz.get("data") or {})
+            self._wiz = None
+            self._wiz_card = None
+            eng = getattr(self.cli, "current_engine", None)
+            try:
+                eng.add_model(data)
+                eng.set_registry_model(data["name"])
+                try:
+                    self.cli.current_model = data["name"]
+                except Exception:
+                    pass
+                self._ok(f"已保存并切换到: {data['name']}")
+                self._update_footer()
+                self._update_sidebar()
+            except Exception as e:
+                self._error(f"保存失败: {e}")
+
+        def _format_test_result(self, r):
+            """把测连结果排成给人看的几行（CLI 与 TUI 共用同一套字段）"""
+            out = []
+            if r.get("ok"):
+                out.append(f"  ✓ 连通  {r.get('latency_ms', 0)} ms  |  chat/completions 200")
+            else:
+                out.append(f"  ✗ 未连通  {r.get('latency_ms', 0)} ms")
+            if r.get("models_ok"):
+                extra = ""
+                if r.get("model_found") is True:
+                    extra = "，包含该模型"
+                elif r.get("model_found") is False:
+                    extra = "，但列表里没有该 model"
+                out.append(f"  · /models 可用  共 {r.get('model_count', 0)} 个模型{extra}")
+            elif r.get("hint"):
+                out.append(f"  · {r['hint']}")
+            if r.get("error"):
+                out.append(f"  · {r['error']}")
+            return out
 
         def _show_engines(self):
             current = self.bridge.current_engine()
-            lines = ["  可用引擎:"]
-            for name in self.bridge.engines():
-                marker = "▸" if name == current else " "
-                lines.append(f"  {marker} {name}")
-            self._system('\n'.join(lines))
+            rows = [(("● " if name == current else "  ") + name, "当前" if name == current else "")
+                    for name in self.bridge.engines()]
+            if not rows:
+                self._system("还没有可用模型，用 /model add 添加")
+                return
+            self._add_renderable(self._card("引擎", rows))
 
         def _show_tools(self):
             tools = self.bridge.tools()
-            lines = [f"  可用工具 ({len(tools)} 个):"]
-            for t in tools:
-                name = t.get('name', '?')
-                desc = t.get('description', '')[:40]
-                lines.append(f"  • {name}: {desc}")
-            self._system('\n'.join(lines))
+            if not tools:
+                self._system("没有已加载的工具")
+                return
+            rows = [(t.get('name', '?'), (t.get('description', '') or '')[:46]) for t in tools]
+            self._add_renderable(self._card(f"工具（{len(tools)}）", rows, _Theme.ACCENT2))
 
         def _show_status(self):
-            status_lines = [
-                f"  系统状态:",
-                f"  引擎: {self.bridge.current_engine()}",
-                f"  引擎数: {len(self.bridge.engines())}",
-                f"  工具数: {len(self.bridge.tools())}",
-                f"  对话数: {len(self.bridge.history())}",
+            models, current = self._model_registry()
+            rows = [
+                ("当前模型", str(current or "未配置")),
+                ("已配置模型", str(len(models))),
+                ("工具", f"{len(self.bridge.tools())} 个"),
+                ("会话消息", f"{len(self.bridge.history())} 条"),
+                ("模式", self._mode_name()),
+                ("工作目录", self.bridge.cwd()),
             ]
-            self._system('\n'.join(status_lines))
+            self._add_renderable(self._card("系统状态", rows, _Theme.ACCENT, sep="  "))
+
+        # ── iflow 同款信息类命令（带参数 → 卡片）──
+
+        def _about_cmd(self):
+            """对齐 iflow /about：两列 key-value 卡片"""
+            import platform as _pf
+            from .constants import VERSION
+            models, current = self._model_registry()
+            try:
+                reasoner = type(getattr(self.cli, "current_engine", None)).__name__
+            except Exception:
+                reasoner = "-"
+            rows = [
+                ("CLI 版本", VERSION),
+                ("模型", str(current or "未配置")),
+                ("已配置模型", f"{len(models)} 个"),
+                ("工具", f"{len(self.bridge.tools())} 个"),
+                ("操作系统", f"{_pf.system()} {_pf.release()}"),
+                ("Python", _pf.python_version()),
+                ("TUI", "Textual"),
+                ("工作目录", self.bridge.cwd()),
+                ("模式", self._mode_name()),
+            ]
+            self._add_renderable(self._card("关于 Lix CLI", rows, _Theme.ACCENT, sep="  "))
+
+        def _stats_cmd(self, args):
+            """/stats [model|tools] —— 会话内用量统计"""
+            which = (args or "").strip().lower()
+            rows = []
+            if which in ("", "model"):
+                eng = getattr(self.cli, "current_engine", None)
+                used = getattr(eng, "last_prompt_tokens", None)
+                win = None
+                try:
+                    win = eng.context_window() if eng else None
+                except Exception:
+                    win = None
+                rows.append(("本会话输入 token", str(used) if used else "尚未调用模型"))
+                rows.append(("上下文窗口", str(win) if win else "-"))
+                rows.append(("对话消息", f"{len(self.bridge.history())} 条"))
+            if which in ("", "tools"):
+                tools = self.bridge.tools()
+                rows.append(("已加载工具", f"{len(tools)} 个"))
+                rows.append(("工具调用", "见对话区的 ⚙ 行"))
+            if not rows:
+                self._error("用法: /stats [model|tools]")
+                return
+            self._add_renderable(self._card("会话统计", rows, _Theme.ACCENT2, sep="  "))
+
+        def _agents_cmd(self, args):
+            """/agents —— 列出已加载的子代理"""
+            mgr = getattr(self.cli, "agent_manager", None)
+            defs = []
+            try:
+                defs = mgr.list() if mgr is not None else []
+            except Exception:
+                defs = []
+            if not defs:
+                self._system("没有已加载的子代理（在 agents/ 目录放 .md 定义即可）")
+                return
+            rows = [(getattr(d, "name", "?"), (getattr(d, "description", "") or "")[:50])
+                    for d in defs]
+            self._add_renderable(self._card(f"子代理（{len(rows)}）", rows, _Theme.SUCCESS))
+
+        def _mcp_cmd(self, args):
+            """/mcp —— 列出 MCP 服务器与桥接的工具"""
+            mgr = getattr(self.cli, "liugin_manager", None)
+            tools = []
+            try:
+                tools = mgr.get_mcp_tools() if hasattr(mgr, "get_mcp_tools") else []
+            except Exception:
+                tools = []
+            if not tools:
+                self._system("没有已连接的 MCP 服务器（在 config.json 的 mcpServers 段配置）")
+                return
+            rows = []
+            for t in tools[:40]:
+                name = t.get("name", "?") if isinstance(t, dict) else str(t)
+                desc = (t.get("description", "") or "")[:46] if isinstance(t, dict) else ""
+                rows.append((name, desc))
+            self._add_renderable(self._card(f"MCP 工具（{len(rows)}）", rows, _Theme.ACCENT2))
+
+        def _skills_cmd(self, args):
+            """/skills —— 列出已加载的技能（来自技能目录的产物）"""
+            mgr = getattr(self.cli, "liugin_manager", None)
+            names = []
+            for t in (getattr(mgr, "tools", None) or []):
+                n = t.get("name", "") if isinstance(t, dict) else ""
+                if n.startswith("skill_"):
+                    names.append((n[len("skill_"):], (t.get("description", "") or "")[:46]))
+            if not names:
+                self._system("没有已加载的技能（把 SKILL.md 放进 skills/ 目录）")
+                return
+            self._add_renderable(self._card(f"技能（{len(names)}）", names, _Theme.SUCCESS))
+
+        def _memory_cmd(self, args):
+            """/memory [show|add <文本>|list]"""
+            import os as _os
+            parts = (args or "").strip().split(maxsplit=1)
+            sub = parts[0].lower() if parts else "show"
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            mem_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "memory")
+            mem_file = _os.path.join(mem_dir, "MEMORY.md")
+            if sub in ("show", ""):
+                text = ""
+                try:
+                    if _os.path.exists(mem_file):
+                        text = open(mem_file, encoding="utf-8").read()
+                except Exception as e:
+                    self._error(f"读取记忆失败: {e}")
+                    return
+                if not text.strip():
+                    self._system("记忆为空。用 /memory add <文本> 写入")
+                    return
+                rows = [(ln.strip()[:60], "") for ln in text.splitlines() if ln.strip()][:20]
+                self._add_renderable(self._card("记忆（MEMORY.md 前 20 行）", rows, _Theme.ACCENT))
+                return
+            if sub == "add":
+                if not rest:
+                    self._error("用法：/memory add <要记住的文本>")
+                    return
+                try:
+                    _os.makedirs(mem_dir, exist_ok=True)
+                    with open(mem_file, "a", encoding="utf-8") as f:
+                        f.write(f"\n- {rest}\n")
+                    self._ok(f"已写入记忆：{rest[:40]}")
+                except Exception as e:
+                    self._error(f"写入记忆失败: {e}")
+                return
+            if sub in ("list", "ls"):
+                try:
+                    files = _os.listdir(mem_dir) if _os.path.isdir(mem_dir) else []
+                except Exception:
+                    files = []
+                if not files:
+                    self._system("记忆目录为空")
+                    return
+                self._add_renderable(self._card("记忆文件", [(f, "") for f in files], _Theme.ACCENT2))
+                return
+            self._error("用法：/memory [show|add <文本>|list]")
+
+        def _log_cmd(self):
+            import os as _os
+            p = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                              "xiaoli_cli.log")
+            exists = _os.path.exists(p)
+            size = f"{_os.path.getsize(p) / 1024:.0f} KB" if exists else "-"
+            self._add_renderable(self._card("日志", [
+                ("路径", p),
+                ("状态", "存在" if exists else "尚未生成"),
+                ("大小", size),
+            ], _Theme.ACCENT2, sep="  "))
+
+        def _copy_cmd(self, args):
+            """/copy —— 复制最近一条 AI 回复到剪贴板"""
+            text = ""
+            try:
+                for role, content in reversed(self.cli.shared_conversation_history):
+                    if role == "assistant" and content:
+                        text = content
+                        break
+            except Exception:
+                text = ""
+            if not text:
+                self._error("没有可复制的回复")
+                return
+            try:
+                import pyperclip
+                pyperclip.copy(text)
+                self._ok(f"已复制 {len(text)} 字符到剪贴板")
+                return
+            except Exception:
+                pass
+            try:
+                self._add_renderable(self._card("最近一条回复（未装 pyperclip，手动复制）",
+                                                [(ln.strip()[:60], "") for ln in text.splitlines()[:15]]))
+            except Exception as e:
+                self._error(f"复制失败: {e}")
+
+        def _export_cmd(self, args):
+            """/export [file|clipboard] —— 导出对话"""
+            mode = (args or "file").strip().lower()
+            history = []
+            try:
+                history = list(self.cli.shared_conversation_history)
+            except Exception:
+                history = []
+            if not history:
+                self._error("当前没有对话可导出")
+                return
+            lines = []
+            for role, content in history:
+                tag = "用户" if role == "user" else ("助手" if role == "assistant" else role)
+                lines.append(f"## {tag}\n\n{content}\n")
+            body = "\n".join(lines)
+            if mode.startswith("clip"):
+                try:
+                    import pyperclip
+                    pyperclip.copy(body)
+                    self._ok(f"已复制对话（{len(history)} 条）到剪贴板")
+                except Exception as e:
+                    self._error(f"复制失败（需 pyperclip）: {e}")
+                return
+            import os as _os
+            from datetime import datetime
+            out = _os.path.join(self.bridge.cwd(), f"lix-chat-{datetime.now():%Y%m%d-%H%M%S}.md")
+            try:
+                with open(out, "w", encoding="utf-8") as f:
+                    f.write(body)
+                self._ok(f"已导出到 {out}")
+            except Exception as e:
+                self._error(f"导出失败: {e}")
+
+        def _init_cmd(self):
+            """/init —— 生成项目说明文件（对齐 iflow 的 IFLOW.md）"""
+            import os as _os
+            target = _os.path.join(self.bridge.cwd(), "LIX.md")
+            if _os.path.exists(target):
+                self._system(f"已存在 {target}，不覆盖")
+                return
+            content = (
+                "# 项目约定（LIX.md）\n\n"
+                "> 本文件由 `/init` 生成，Lix CLI 每次对话会读取它作为项目上下文。\n\n"
+                "## 项目概览\n- 语言/框架：\n- 入口文件：\n- 运行方式：\n\n"
+                "## 代码约定\n- 风格：\n- 测试：\n\n"
+                "## 注意事项\n-\n"
+            )
+            try:
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(content)
+                self._ok(f"已创建 {target}")
+            except Exception as e:
+                self._error(f"创建失败: {e}")
+
+        def _run_shell(self, cmd):
+            """`!命令` —— 跑 shell 并把输出贴回对话区"""
+            import subprocess
+            self._user_msg(f"!{cmd}")
+            try:
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                   timeout=60, cwd=self.bridge.cwd())
+                out = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else "")
+                out = out.rstrip()
+                if out:
+                    for line in out.splitlines()[:40]:
+                        self._add(f"  {line}", "msg-dim")
+                if r.returncode != 0:
+                    self._error(f"退出码 {r.returncode}")
+            except subprocess.TimeoutExpired:
+                self._error("命令超时（60s）")
+            except Exception as e:
+                self._error(f"执行失败: {e}")
 
         # ── Plan 模式 / 会话 委派 ──
 
         def _tui_plan(self, args):
             args = (args or "").strip()
+            if not args:
+                # 无参 → 直接进模式选择器（设置类命令一律先给 TUI）
+                self._open_mode_picker()
+                return
             if args in ('off', 'exit', '退出', 'cancel'):
                 self._set_plan_mode(False)
                 self._system("已退出 PLAN 模式（计划未执行）")
@@ -2116,6 +3868,26 @@ if TEXTUAL_AVAILABLE:
                 self.call_after_refresh(self._update_header)
                 self.call_after_refresh(lambda: self._update_status("就绪"))
 
+        def _tui_chat(self, args=""):
+            """/chat 工作区选择器：列出 / 切换 / 新建（切换后文件树与会话列表跟随）。"""
+            raw = (args or "").strip()
+            if not raw:
+                for line in self.cli.format_workspace_list():
+                    self._system("  " + line)
+                return
+            path, err = self.cli.switch_workspace(raw)
+            if err:
+                self._error(err)
+                return
+            self._system(f"已切换工作区: {path}")
+            self._system(f"会话库: {self.cli.chat_history_dir}")
+            self.call_after_refresh(self._update_sidebar)
+            self.call_after_refresh(self._update_header)
+            try:
+                self._tui_sessions()
+            except Exception:
+                pass
+
         def _tui_sessions(self):
             sessions = self.bridge.sessions()
             if not sessions:
@@ -2151,18 +3923,32 @@ if TEXTUAL_AVAILABLE:
         async def _run_cli_command(self, cmd: str):
             try:
                 loop = asyncio.get_running_loop()
+                import contextlib
 
                 def _dispatch():
-                    fn = getattr(self.cli, '_handle_cli_command', None)
-                    if fn is not None:
-                        return bool(fn(cmd))
-                    self.cli.process_conversation(cmd)
-                    return True
+                    # CLI 侧处理器大量用 print()：在 TUI 里必须截流转到对话区
+                    bridge = _StdoutBridge(self._tui_push)
+                    try:
+                        with contextlib.redirect_stdout(bridge):
+                            fn = getattr(self.cli, '_handle_cli_command', None)
+                            if fn is not None:
+                                return bool(fn(cmd))
+                            self.cli.process_conversation(cmd)
+                            return True
+                    finally:
+                        bridge.flush()
 
                 handled = await loop.run_in_executor(None, _dispatch)
                 if not handled:
-                    # cli 也没认出 → 与 CLI 行为一致，当作普通对话
-                    await loop.run_in_executor(None, self.cli.process_conversation, cmd)
+                    # cli 也没认出 → 与 CLI 行为一致，当作普通对话（同样截流）
+                    def _fallback():
+                        bridge = _StdoutBridge(self._tui_push)
+                        try:
+                            with contextlib.redirect_stdout(bridge):
+                                self.cli.process_conversation(cmd)
+                        finally:
+                            bridge.flush()
+                    await loop.run_in_executor(None, _fallback)
             except Exception as e:
                 self.call_after_refresh(self._error, str(e))
             finally:
@@ -2204,6 +3990,18 @@ if TEXTUAL_AVAILABLE:
                 self._cancel_event = ev
                 self.cli._tui_cancel = ev
 
+                # 引擎的思考内容接进对话区（浅色），否则会被 print 进黑洞
+                try:
+                    eng = getattr(self.cli, "current_engine", None)
+                    if eng is not None:
+                        eng.thinking_callback = self._tui_push_thinking
+                        # 流式：引擎每收到一段增量就回调，这里贴成实时气泡
+                        self._stream_widget = None
+                        self._stream_buf = ""
+                        eng.stream_callback = self._tui_stream_delta
+                except Exception:
+                    pass
+
                 try:
                     loop = asyncio.get_running_loop()
                     await loop.run_in_executor(
@@ -2239,6 +4037,69 @@ if TEXTUAL_AVAILABLE:
 
         _ansi_pat = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
+        def _tui_stream_delta(self, chunk):
+            """引擎线程回调：把流式增量贴进一个实时气泡（chunk=None 表示丢弃）"""
+            def _apply():
+                if chunk is None:
+                    self._stream_discard()
+                    return
+                self._stream_buf = getattr(self, "_stream_buf", "") + str(chunk)
+                w = getattr(self, "_stream_widget", None)
+                if w is None:
+                    self._remove_typing_indicator()
+                    self._remove_thinking()
+                    w = MessageBubble("", classes="msg-ai", markup=False)
+                    self._stream_widget = w
+                    self._append(w)
+                try:
+                    w.update(self._stream_buf)
+                except Exception:
+                    pass
+                try:
+                    self.query_one("#chat-scroll").scroll_end(animate=False)
+                except Exception:
+                    pass
+
+            try:
+                self.call_from_thread(_apply)
+            except RuntimeError:
+                try:
+                    self.call_after_refresh(_apply)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        def _stream_discard(self):
+            """丢掉流式气泡（这一轮其实是工具调用，已流出的正文作废）"""
+            w = getattr(self, "_stream_widget", None)
+            self._stream_widget = None
+            self._stream_buf = ""
+            if w is not None:
+                self._safe_unmount(w, "rm-stream")
+
+        def _tui_push_thinking(self, text):
+            """引擎线程回调：把模型思考内容以浅色（dim italic）贴进对话区"""
+            def _apply():
+                self._remove_typing_indicator()
+                lines = [ln.rstrip() for ln in str(text or "").splitlines() if ln.strip()]
+                if not lines:
+                    return
+                self._add("  ┆ 思考", "msg-thinking")
+                for ln in lines[:40]:
+                    self._add(f"  ┆ {ln}", "msg-thinking")
+                if len(lines) > 40:
+                    self._add(f"  ┆ …（思考共 {len(lines)} 行）", "msg-thinking")
+            try:
+                self.call_from_thread(_apply)
+            except RuntimeError:
+                try:
+                    self.call_after_refresh(_apply)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
         def _tui_push(self, msg):
             """线程安全输出桥：cli 任意线程（含孤儿生成线程）的输出 → TUI 渲染。
             持久挂载于 cli.tui_output_callback，任何 print/_output 都不会落到 stdout 花屏。"""
@@ -2258,18 +4119,29 @@ if TEXTUAL_AVAILABLE:
                     pass
 
         def _write_raw(self, msg):
+            # 带 Rich 标记的行（code_editor 的 diff 输出、FC 调用提示等）按样式渲染，
+            # 否则 "[white on green] +x [/]" 会原样显示成方括号。
+            if "[/]" in msg or "[/ " in msg:
+                if self._add_markup(msg):
+                    return
             if '✅' in msg or 'OK 工具' in msg:
                 self._add(f"  {msg}" if not self._tool_folded else f"  ⚙ ✓", "msg-tool-ok")
             elif '❌' in msg or 'X 工具' in msg or '错误' in msg:
                 self._add(f"  {msg}" if not self._tool_folded else f"  ⚙ ✗", "msg-tool-err")
             elif '🤖' in msg:
+                # 流式已经把内容贴出来了：撤掉实时气泡，交给正式渲染（带 markdown/代码块）
+                if getattr(self, "_stream_widget", None) is not None:
+                    w = self._stream_widget
+                    self._stream_widget = None
+                    self._stream_buf = ""
+                    self._safe_unmount(w, "rm-stream")
                 self._ai_msg(msg.replace('🤖', '', 1).replace('(续)', '', 1).strip())
             elif '工具' in msg and ('调用' in msg or '执行' in msg):
                 if self._tool_folded:
                     return  # 折叠模式下吞掉工具流水行，只留结果标记
                 self._add(f"  {msg}", "msg-tool-ok")
             else:
-                self._add(f"  {msg}", "msg-dim")
+                self._add(f"  {msg}", "msg-ai")
 
         # ── 动作 ──
 
@@ -2290,17 +4162,69 @@ if TEXTUAL_AVAILABLE:
             self._system("已开始新对话")
 
         def action_toggle_sidebar(self):
+            """侧栏默认隐藏（iflow 单列布局），F1 显式呼出/收起。"""
             sidebar = self.query_one("#sidebar")
-            if sidebar.has_class("hidden"):
-                sidebar.remove_class("hidden")
-                self.sidebar_visible = True
-            else:
-                sidebar.add_class("hidden")
+            if sidebar.has_class("visible"):
+                sidebar.remove_class("visible")
                 self.sidebar_visible = False
+            else:
+                sidebar.add_class("visible")
+                self.sidebar_visible = True
+                self._update_sidebar()
 
         def action_toggle_plan(self):
             self._set_plan_mode(not self.plan_mode)
-            self._system("📋 PLAN 模式: " + ("开" if self.plan_mode else "关"))
+            self._system("PLAN 模式: " + ("开" if self.plan_mode else "关"))
+
+        # ── 三模式环（iflow 同款：智能 → YOLO → 计划，shift+tab / alt+m）──
+
+        MODE_SMART = "智能模式"
+        MODE_YOLO = "YOLO模式"
+        MODE_PLAN = "计划模式"
+
+        def _mode_name(self) -> str:
+            """当前生效模式名（计划 > YOLO > 智能）"""
+            if self.bridge.plan_mode():
+                return self.MODE_PLAN
+            try:
+                from .safety import get_safety, MODE_UNRESTRICTED
+                if get_safety().mode == MODE_UNRESTRICTED:
+                    return self.MODE_YOLO
+            except Exception:
+                pass
+            return self.MODE_SMART
+
+        def _set_mode(self, name: str):
+            """切换到一个模式：计划模式复用 plan_mode；YOLO 用 safety 的无限制档"""
+            try:
+                from .safety import get_safety, MODE_UNRESTRICTED, MODE_NORMAL
+                safety = get_safety()
+            except Exception:
+                safety = None
+            if name == self.MODE_PLAN:
+                if safety is not None:
+                    safety.set_mode(MODE_NORMAL)
+                self._set_plan_mode(True)
+            elif name == self.MODE_YOLO:
+                self._set_plan_mode(False)
+                if safety is not None:
+                    safety.set_mode(MODE_UNRESTRICTED)
+            else:
+                self._set_plan_mode(False)
+                if safety is not None:
+                    safety.set_mode(MODE_NORMAL)
+            self._update_footer()
+
+        def action_cycle_mode(self):
+            """shift+tab / alt+m：在三个模式间循环（iflow 实测顺序）"""
+            order = (self.MODE_SMART, self.MODE_YOLO, self.MODE_PLAN)
+            cur = self._mode_name()
+            try:
+                nxt = order[(order.index(cur) + 1) % len(order)]
+            except ValueError:
+                nxt = order[0]
+            self._set_mode(nxt)
+            self._system(f"模式: {nxt}")
 
         def action_cancel(self):
             if self.is_generating:
@@ -2435,24 +4359,36 @@ if TEXTUAL_AVAILABLE:
             tag = "-- INSERT --" if mode == "INSERT" else "-- NORMAL --"
             hint.update(f"  {tag}  │  Esc 切模式  │  i插入 a追加 o换行  hjkl移动  dd删行 x删字  u撤销")
 
-        def _toggle_vim(self):
+        def _toggle_vim(self, args=""):
+            """ /vim 无参 → 弹选择器；/vim on|off → 直接设定 """
+            a = (args or "").strip().lower()
+            if not a:
+                self._open_vim_picker()
+                return
+            if a in ("on", "开", "1", "true", "yes"):
+                self._set_vim(True)
+                return
+            if a in ("off", "关", "0", "false", "no"):
+                self._set_vim(False)
+                return
             ta = self._user_input()
-            ta.vim_enabled = not getattr(ta, "vim_enabled", True)
-            if ta.vim_enabled:
-                self._system("Vim 键位: 开 (Esc 在 NORMAL/INSERT 间切换)")
-            else:
-                self._system("Vim 键位: 关 (普通输入)")
-            self._update_vim_mode_display()
+            self._set_vim(not getattr(ta, "vim_enabled", True))
 
-        def _toggle_sound(self):
-            """ /sound：提示音开关（持久化） """
+        def _toggle_sound(self, args=""):
+            """ /sound 无参 → 弹选择器；/sound on|off → 直接设定 """
+            a = (args or "").strip().lower()
+            if not a:
+                self._open_sound_picker()
+                return
+            if a in ("on", "开", "1", "true", "yes"):
+                self._set_sound(True)
+                return
+            if a in ("off", "关", "0", "false", "no"):
+                self._set_sound(False)
+                return
             try:
-                from .notify_sound import is_enabled, set_enabled, play
-                new = not is_enabled()
-                set_enabled(new)
-                self._system(f"提示音: {'开' if new else '关'}（完成=成就音/待确认=气泡音/开工=发现音）")
-                if new:
-                    play("done")
+                from .notify_sound import is_enabled
+                self._set_sound(not is_enabled())
             except Exception as e:
                 self._error(f"提示音设置失败: {e}")
 

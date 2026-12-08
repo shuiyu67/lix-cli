@@ -14,12 +14,17 @@ import tempfile
 import platform
 import threading
 from typing import Optional, List
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """代码编辑与搜索 - 精准编辑 + 代码理解"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "code_editor"
+        self.description = "code_editor 工具"
+        self.tags = ["code_editor"]
         self.usage = """代码编辑与搜索工具
 
 编辑操作 (修改后自动检查语法):
@@ -63,24 +68,9 @@ Diff 弹窗:
         self.diff_popup_enabled = True  # diff 弹窗开关
         self.diff_popup_mode = None     # None=启动时询问, True=弹窗, False=主终端内显示
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "code_editor",
-            "description": "代码编辑与搜索 — 精准替换、批量编辑、代码搜索、符号提取、依赖分析、diff对比、自动语法检查",
-            "keywords": ["编辑", "修改", "代码", "文件", "edit", "replace", "search", "diff",
-                         "find", "grep", "符号", "structure", "imports", "todo", "callers",
-                         "语法", "syntax", "check", "lint", "检查"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "code_editor",
-            "description": "代码编辑与搜索工具（含自动语法检查）",
-            "inputSchema": {
                 "type": "object",
                 "properties": {
                     "operation": {"type": "string", "description": "操作类型"},
@@ -98,78 +88,51 @@ Diff 弹窗:
                 },
                 "required": ["operation"]
             }
+
+    def _rules(self):
+        # code_editor 的 _op_xxx 是 (arg1, arg2)，两个位置参数都必须占位
+        return {op: [("path", None, True), ("content", None, True)] for op in self._handlers()}
+
+    # _op_xxx 用 "错误："/"警告：" 前缀表示没执行成功，统一在这里转成失败结果，
+    # 避免工具明明没改文件却回报 success=True。
+    _FAIL_PREFIXES = ("错误：", "警告：")
+
+    def execute(self, **kwargs):
+        result = super().execute(**kwargs)
+        if result.success and str(result.message or "").startswith(self._FAIL_PREFIXES):
+            return SkillResult(success=False, error=result.message)
+        return result
+
+    def _handlers(self):
+        return {
+            "edit": self._op_edit,
+            "multi": self._op_multi_edit,
+            "insert": self._op_insert,
+            "delete_lines": self._op_delete_lines,
+            "create": self._op_create,
+            "write": self._op_write,
+            "append": self._op_append,
+            "read_range": self._op_read_range,
+            "diff": self._op_diff,
+            "diff_text": self._op_diff_text,
+            "ast_info": self._op_ast_info,
+            "find": self._op_find,
+            "regex": self._op_regex,
+            "symbols": self._op_symbols,
+            "imports": self._op_imports,
+            "callers": self._op_callers,
+            "todo": self._op_todo,
+            "structure": self._op_structure,
+            "context": self._op_context,
+            "stats": self._op_stats,
+            "syntax_check": self._op_syntax_check,
+            "check": self._op_syntax_check,
+            "diff_popup": self._op_diff_popup,
+            "popup": self._op_diff_popup,
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        path = arguments.get("path", "")
-        return f"{op} {path}"
-
-    # ── 路由 ──
-
-    def handle(self, args: str) -> str:
-        try:
-            # 先提取操作名
-            first_space = args.strip().find(' ')
-            if first_space == -1:
-                operation = args.strip().lower()
-                arg1, arg2 = "", ""
-            else:
-                operation = args.strip()[:first_space].lower()
-                rest = args.strip()[first_space + 1:]
-
-                # diff_text 特殊处理：用 <<<>>> 分割
-                if operation == "diff_text" and " <<<>>> " in rest:
-                    arg1, arg2 = rest.split(" <<<>>> ", 1)
-                else:
-                    parts = rest.split(maxsplit=1)
-                    arg1 = parts[0] if parts else ""
-                    arg2 = parts[1] if len(parts) > 1 else ""
-
-            if not operation:
-                return "错误：请提供操作类型"
-
-            handlers = {
-                # 编辑
-                "edit": self._op_edit,
-                "multi": self._op_multi_edit,
-                "insert": self._op_insert,
-                "delete_lines": self._op_delete_lines,
-                "create": self._op_create,
-                "write": self._op_write,
-                "append": self._op_append,
-                # 查看
-                "read_range": self._op_read_range,
-                "diff": self._op_diff,
-                "diff_text": self._op_diff_text,
-                "ast_info": self._op_ast_info,
-                # 搜索
-                "find": self._op_find,
-                "regex": self._op_regex,
-                "symbols": self._op_symbols,
-                "imports": self._op_imports,
-                "callers": self._op_callers,
-                "todo": self._op_todo,
-                "structure": self._op_structure,
-                "context": self._op_context,
-                "stats": self._op_stats,
-                # 语法检查
-                "syntax_check": self._op_syntax_check,
-                "check": self._op_syntax_check,  # 简写别名
-                # Diff 弹窗
-                "diff_popup": self._op_diff_popup,
-                "popup": self._op_diff_popup,  # 简写别名
-            }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(arg1, arg2)
-
-        except Exception as e:
-            return f"代码工具错误: {str(e)}"
-
-    # ── 工具方法 ──
+    def set_cli(self, cli):
+        self.cli = cli
 
     def _norm(self, path: str) -> str:
         path = path.strip().strip('"').strip("'")

@@ -31,6 +31,7 @@ import difflib
 import os
 import tokenize
 from typing import Dict, List, Optional, Tuple
+from skills.base import LiuginSkill, SkillResult
 
 __version__ = "1.3.0"
 
@@ -959,80 +960,73 @@ def format_report(path: str, issues: List[Dict], scope: Optional[Tuple[int, int]
     return head + "\n".join(body)
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """本地 Python 智能检测 — 纯本地、零依赖、低配友好"""
 
     def __init__(self):
-        self.cli = None
-        self.usage = """本地 Python 智能检测 (py_detect)
+        super().__init__()
+        self.name = "py_detect"
+        self.description = (
+            "本地 Python 代码智能检测引擎: 语法错误、未定义变量、未使用导入、可变默认参数、"
+            "裸 except、==None、迭代中修改列表、覆盖内置名、import*、除零、方法缺 self、死代码等"
+        )
+        self.tags = ["python", "检测", "语法", "静态分析", "lint", "py_detect", "代码检查"]
+        self.usage = """py_detect 用法：
+{"operation": "check", "file": "main.py"}
+{"operation": "check", "file": "main.py", "scope": "10-30"}
+{"operation": "rules"}
+{"operation": "rules", "code": "E002"}
+{"operation": "version"}"""
 
-纯本地、零第三方依赖的代码检测引擎 (仅标准库 ast/tokenize)。
-三层算法: 语法错误精确定位 → 作用域语义检测 → 常见反模式扫描，
-每条诊断自带中文解释与修复建议 (规则模板, 零 AI)。
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["check", "rules", "version"],
+                    "description": "check=检测文件 / rules=列出或查看规则 / version=版本信息"
+                },
+                "file": {"type": "string", "description": "要检测的 Python 文件路径（check 用）"},
+                "scope": {"type": "string", "description": "检测范围，如 12 或 10-30（check 可选）"},
+                "code": {"type": "string", "description": "规则码，如 E002（rules 可选）"}
+            },
+            "required": ["operation"]
+        }
 
-操作:
-  check <文件> [行号]       - 检测整个文件 / 只检测某一行
-  check <文件> <起>-<止>    - 只检测某段范围 (如 10-30)
-  rules [规则码]            - 列出全部规则 / 查看单条规则 (如 rules E002)
-  version                   - 版本信息
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
 
-示例:
-  py_detect check main.py
-  py_detect check main.py 12
-  py_detect check main.py 10-30
-  py_detect rules W004
-"""
+            if operation == "version":
+                return SkillResult(
+                    success=True,
+                    message=f"py_detect v{__version__} - 纯本地智能检测 (零第三方依赖, 规则 {len(RULES)} 条)"
+                )
+
+            if operation == "rules":
+                return self._wrap(self._rules(str(kwargs.get("code", "") or "").upper()))
+
+            if operation == "check":
+                file_path = str(kwargs.get("file", "") or "").strip()
+                if not file_path:
+                    return SkillResult(success=False, error="check 需要 file 参数（Python 文件路径）")
+                scope = kwargs.get("scope")
+                check_args = [file_path]
+                if scope not in (None, ""):
+                    check_args.append(str(scope))
+                return self._wrap(self._check(check_args))
+
+            return SkillResult(success=False, error=f"未知操作: {operation}。可用: check / rules / version")
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"py_detect 错误: {e}")
 
     def set_cli(self, cli):
         self.cli = cli
-
-    def get_tool_info(self):
-        return {
-            "name": "py_detect",
-            "description": "本地 Python 智能检测 - 语法错误精确定位 + 未定义变量/未使用导入/可变默认参数/裸except等反模式扫描，纯本地零依赖，每条诊断带中文修复建议",
-            "keywords": ["检测", "检查", "lint", "静态分析", "语法", "错误", "诊断", "代码质量", "审查"],
-            "usage": self.usage,
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "py_detect",
-            "description": "本地 Python 代码智能检测引擎: 语法错误、未定义变量、未使用导入、可变默认参数、裸 except、==None、迭代中修改列表、覆盖内置名、import*、除零、方法缺 self、死代码等",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["check", "rules", "version"],
-                        "description": "操作: check 检测文件 / rules 列出规则 / version 版本",
-                    },
-                    "file": {"type": "string", "description": "要检测的 Python 文件路径"},
-                    "scope": {"type": "string", "description": "检测范围, 如 '12' 或 '10-30' (可选)"},
-                    "code": {"type": "string", "description": "查看单条规则 (rules 操作用, 可选)"},
-                },
-                "required": ["operation"],
-            },
-        }
-
-    def handle(self, args: str) -> str:
-        args = (args or "").strip()
-        if not args:
-            return self.usage
-
-        parts = args.split()
-        op = parts[0].lower()
-
-        if op == "version":
-            return f"py_detect v{__version__} - 纯本地智能检测 (零第三方依赖, 规则 {len(RULES)} 条)"
-
-        if op == "rules":
-            code = parts[1].upper() if len(parts) > 1 else ""
-            return self._rules(code)
-
-        if op == "check":
-            return self._check(parts[1:])
-
-        return f"未知操作: {op}\n\n{self.usage}"
 
     def _rules(self, code: str) -> str:
         if code:

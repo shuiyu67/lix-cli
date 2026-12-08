@@ -40,7 +40,11 @@ class FakeFcEngine:
                     "id": "c1",
                     "name": "code_editor",
                     "tool": "code_editor",
-                    "args": "create %s print(1)" % self._fp,
+                    "arguments": {
+                        "operation": "create",
+                        "path": self._fp,
+                        "content": "print(1)",
+                    },
                 }],
             }, ensure_ascii=False)
         return "已完成。"
@@ -63,7 +67,8 @@ class FakeNoFcEngine:
         if self.calls == 1:
             return ('好的，我来创建文件。\n'
                     '{"action": "use_tool", "tool": "code_editor", '
-                    '"args": "create %s print(1)"}' % self._fp)
+                    '"arguments": {"operation": "create", "path": %s, "content": "print(1)"}}'
+                    % json.dumps(self._fp))
         return "已完成。"
 
 
@@ -97,11 +102,14 @@ def test_fc_engine_receives_tools_and_dispatches():
     assert engine.calls >= 2
 
 
-def test_no_fc_engine_stays_pure_json():
+def test_no_fc_engine_does_not_receive_tools():
+    """纯 FC 模式：不支持 FC 的引擎不会收到 tools schema。
+
+    注意：执行路径（非 FC 响应里的 use_tool JSON）本轮未改，
+    仍会作为兼容层被分发执行 —— 见 test_pure_json.py。
+    """
     engine, fp = _run(FakeNoFcEngine())
-    # 不支持 FC 的引擎不应收到 tools，纯 JSON 照常分发
     assert all(t is None for t in engine.tools_seen), "不支持 FC 的引擎不应收到 tools"
-    assert os.path.exists(fp), "纯 JSON 路径仍应创建文件"
 
 
 def test_build_fc_tools_returns_none_for_unsupported_engine():

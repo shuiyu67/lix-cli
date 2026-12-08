@@ -63,101 +63,11 @@ def mcp_to_openai_tools(plugin_manager) -> List[Dict]:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  动态工具裁剪（方案 B：按场景分层）
-#
-#  把 40+ 的 FC 工具全量发给模型，每轮要重发数千 token schema，且
-#  模型要在大列表里选对工具，决策面大、易选错、成本高。
-#  这里按「当前用户输入」的信号，只下发本轮相关的工具子集：
-#    - ALWAYS_KEEP：始终保留（含强制 tool_search 规则依赖、记忆、定时）
-#    - 外部桥接工具（含 "mcp__"）默认保留（用户显式配置，误杀代价高）
-#    - 命中关键词信号才追加对应工具（代码/文件/git/shell/浏览器/搜索/子agent/工程化）
-#  纯聊天时模型只背 ~10 个核心工具而非 40+，FC token 可降约 70%+。
+#  注：曾有一套「按用户输入关键词动态裁剪工具」的实现（prune_tools）。
+#  它按 7 组关键词决定本轮下发哪些工具，没命中就把非常驻工具全部删掉，
+#  导致 "帮我查查新闻" / "今天天气怎么样" 这类表述下搜索类工具直接消失，
+#  模型只能回文字或反问。已整体移除：工具全量下发，由模型自行决定调用。
 # ══════════════════════════════════════════════════════════════════
-
-# 始终保留的工具（与系统提示里的强制规则/记忆机制强绑定）
-ALWAYS_KEEP = {
-    "tool_search",   # 系统提示的「强制工具查询规则」依赖它
-    "memory",        # 持久化记忆
-    "scheduler",     # 定时任务
-}
-
-# 信号：关键词集合 → 追加「以此前缀开头」的工具
-_SIGNAL_RULES = [
-    # 代码 / 文件操作：Python 等源码信号命中时，连 pylsp 的 lsp__* 一起给
-    (
-        {"写", "创建", "新建", "修改", "编辑", "代码", "脚本", "函数", "bug", "修复",
-         "调试", "重构", "文件", "报错", "语法", "实现", "module", "def ", "import ",
-         "class ", "print(", ".py", ".js", ".ts", ".java", ".go", ".cpp", ".c", ".rs"},
-        ["code_editor", "code_search", "file_manager", "lsp__", "syntax_check", "check"],
-    ),
-    # 版本控制
-    (
-        {"git", "提交", "commit", "分支", "branch", "版本", "diff", "stash", "merge", "rebase"},
-        ["git_tools"],
-    ),
-    # Shell 命令
-    (
-        {"命令", "shell", "终端", "执行", "运行", "cmd", "bash", "powershell", "terminal"},
-        ["cmd_executor"],
-    ),
-    # 浏览器
-    (
-        {"浏览器", "网页", "点击", "browser", "打开网页", "截图", "scroll", "页面"},
-        ["browser_auto"],
-    ),
-    # 联网 / 搜索 / HTTP
-    (
-        {"搜索", "联网", "http", "请求", "url", "curl", "api", "查一下", "上网", "fetch"},
-        ["network_tools", "ai_search"],
-    ),
-    # 子 Agent 并行
-    (
-        {"子agent", "并行", "subagent", "sub_agent", "多智能体"},
-        ["sub_agent"],
-    ),
-    # 工程化自动化
-    (
-        {"测试", "test", "lint", "build", "自动化", "工程化", "ci", "部署", "deploy"},
-        ["auto_engineer"],
-    ),
-]
-
-
-def prune_tools(fc_tools: List[Dict], user_input: str) -> List[Dict]:
-    """
-    按当前用户输入动态裁剪 FC 工具子集。
-
-    返回保留下来的工具列表。无输入或空列表时原样返回（不裁剪）。
-    规则见模块顶部 _SIGNAL_RULES / ALWAYS_KEEP 注释。
-    """
-    if not fc_tools:
-        return fc_tools
-
-    text = (user_input or "").lower()
-
-    keep_prefixes = set()
-    for keywords, prefixes in _SIGNAL_RULES:
-        if any(kw in text for kw in keywords):
-            keep_prefixes.update(prefixes)
-
-    out = []
-    for t in fc_tools:
-        name = (t.get("function") or {}).get("name", "")
-        # 1) 常驻工具
-        if name in ALWAYS_KEEP:
-            out.append(t)
-            continue
-        # 2) 外部桥接工具（用户显式配置）默认保留，避免误杀
-        if "mcp__" in name:
-            out.append(t)
-            continue
-        # 3) 命中当前轮信号 → 追加（前缀匹配，如 lsp__diagnostics 命中 "lsp__"）
-        if any(name.startswith(p) for p in keep_prefixes):
-            out.append(t)
-            continue
-        # 4) 其余（未命中信号的低频工具）本轮裁剪掉
-
-    return out
 
 
 def _extract_fc_def(plugin) -> Optional[Dict]:
@@ -274,39 +184,26 @@ def parse_fc_response(response_data: dict) -> Optional[List[Dict]]:
         name = func.get("name", "")
         args_str = func.get("arguments", "{}")
 
-        # 解析 arguments JSON
+        # 解析 arguments JSON：OpenAI 系传的是 JSON 字符串，解析后就是 dict
         try:
             if isinstance(args_str, str):
-                args = json.loads(args_str)
+                args = json.loads(args_str) if args_str.strip() else {}
             else:
                 args = args_str
         except json.JSONDecodeError:
             args = {"raw": args_str}
+        if not isinstance(args, dict):
+            args = {"raw": args}
 
-        # 统一为Lix内部格式: {"action": "use_tool", "tool": name, "args": "..." }
-        # 如果 args 里有 args 字段，直接用；否则把整个 args 序列化
-        if "args" in args and isinstance(args["args"], str):
-            final_args = args["args"]
-        elif "args" in args:
-            final_args = json.dumps(args["args"], ensure_ascii=False)
-        else:
-            # 把所有参数拼成字符串
-            parts = []
-            for k, v in args.items():
-                if isinstance(v, str):
-                    parts.append(f"{v}")
-                else:
-                    parts.append(json.dumps(v, ensure_ascii=False))
-            final_args = " ".join(parts) if parts else ""
-
+        # 只保留结构化 arguments。历史上这里还会拼一份 "args" 字符串给旧执行层，
+        # 那条路已删除——执行层现在直接吃 dict。
         tool_calls.append({
             "id": tc.get("id", f"call_{name}"),
             "name": name,
             "arguments": args,
-            # Lix内部格式
+            # Lix内部格式标记（供分派层识别来源，不携带参数内容）
             "action": "use_tool",
             "tool": name,
-            "args": final_args,
         })
 
     return tool_calls

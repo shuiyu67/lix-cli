@@ -8,39 +8,28 @@ import time
 import threading
 from datetime import datetime, timedelta
 from colorama import Fore, Style
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """定时任务插件"""
 
     def __init__(self):
-        self.usage = """定时任务工具使用方法：
+        super().__init__()
+        self.name = "scheduler"
+        self.description = "定时任务工具，设定定时提醒。支持相对时间(30m/2h)、今日时间(14:30)、绝对时间、重复任务(r:前缀)。"
+        self.tags = ["定时", "提醒", "scheduler", "定时任务", "闹钟", "remind", "重复"]
+        self.usage = """scheduler 用法：
+{"action": "add", "time": "30m", "message": "检查代码"}
+{"action": "add", "time": "14:30", "message": "开会"}
+{"action": "add", "time": "2026-04-28 10:00", "message": "发布 v5.2"}
+{"action": "add", "time": "r:2h", "message": "站会"}
+{"action": "list"}
+{"action": "delete", "task_id": 1}
+{"action": "clear"}
 
-JSON格式示例：
-{"action": "use_tool", "tool": "scheduler", "args": "add 30m 提醒我检查代码"} - 30分钟后提醒
-{"action": "use_tool", "tool": "scheduler", "args": "add 2h 提交代码"} - 2小时后提醒
-{"action": "use_tool", "tool": "scheduler", "args": "add 14:30 开会"} - 今天14:30提醒
-{"action": "use_tool", "tool": "scheduler", "args": "add 2026-04-28 10:00 发布v5.2"} - 指定日期时间提醒
-{"action": "use_tool", "tool": "scheduler", "args": "list"} - 列出所有定时任务
-{"action": "use_tool", "tool": "scheduler", "args": "delete 1"} - 删除任务ID为1的任务
-{"action": "use_tool", "tool": "scheduler", "args": "clear"} - 清除所有已完成/已取消的任务
+时间格式：30s/30m/2h/1d（相对）、HH:MM（今日）、YYYY-MM-DD HH:MM（绝对）、r: 前缀（重复）"""
 
-时间格式说明：
-- 相对时间: 30s / 30m / 2h / 1d（秒/分/时/天）
-- 今日时间: HH:MM（如 14:30）
-- 绝对时间: YYYY-MM-DD HH:MM（如 2026-04-28 10:00）
-- 重复任务: 每个时间前加 r: 前缀，如 r:30m / r:2h / r:14:30
-  重复任务会自动重新调度，不会自动删除
-
-功能说明：
-- add <时间> <描述> - 添加定时任务
-- list - 列出所有定时任务
-- delete <任务ID> - 删除指定任务
-- clear - 清除已完成/已取消的任务
-
-当定时任务到期时，AI 会自动被激活并收到提醒。"""
-
-        self.cli = None
         self.tasks_file = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "scheduler_tasks.json"
@@ -51,6 +40,69 @@ JSON格式示例：
         self._monitor_running = False
         self._load_tasks()
 
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "list", "delete", "clear"],
+                    "description": "add=添加 / list=列出 / delete=删除 / clear=清除已完成"
+                },
+                "time": {
+                    "type": "string",
+                    "description": "时间：30m(相对) / 14:30(今日) / 2026-04-28 10:00(绝对) / r:30m(重复)"
+                },
+                "message": {
+                    "type": "string",
+                    "description": "任务描述/提醒内容"
+                },
+                "task_id": {
+                    "type": "integer",
+                    "description": "任务 ID（delete 用）"
+                }
+            },
+            "required": ["action"]
+        }
+
+    _OP_ALIASES = {"cancel": "delete", "rm": "delete", "remove": "delete"}
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            action = str(kwargs.get("action") or kwargs.get("operation") or "").strip().lower()
+            action = self._OP_ALIASES.get(action, action)
+
+            if not action:
+                return SkillResult(success=False, error="缺少参数: action")
+
+            time_str = str(kwargs.get("time", "") or "").strip()
+            message = str(kwargs.get("message", "") or "").strip()
+            task_id = kwargs.get("task_id")
+
+            if action == "add":
+                if not time_str:
+                    return SkillResult(success=False, error="add 需要 time 参数（如 30m / 14:30）")
+                if not message:
+                    return SkillResult(success=False, error="add 需要 message 参数（提醒内容）")
+                return self._wrap(self._add_task(time_str, message))
+
+            if action == "list":
+                return self._wrap(self._list_tasks())
+
+            if action == "delete":
+                if task_id in (None, ""):
+                    return SkillResult(success=False, error="delete 需要 task_id 参数")
+                return self._wrap(self._delete_task(str(task_id)))
+
+            if action == "clear":
+                return self._wrap(self._clear_tasks())
+
+            return SkillResult(success=False, error=f"未知操作: {action}。可用: add / list / delete / clear")
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"定时任务错误: {e}")
+
     def set_cli(self, cli):
         """设置CLI实例引用"""
         self.cli = cli
@@ -60,18 +112,7 @@ JSON格式示例：
         self._start_monitor()
 
     def command_handler(self, args):
-        """处理 /scheduler 或 /remind 命令"""
-        return self.handle(args)
-
-    def get_tool_info(self):
-        return {
-            "name": "scheduler",
-            "description": "定时任务工具，AI 可设定定时提醒。支持相对时间(30m/2h)、今日时间(14:30)、绝对时间(2026-04-28 10:00)、重复任务(r:30m)",
-            "keywords": ["定时", "提醒", "scheduler", "remind", "闹钟", "alarm", "schedule", "计划"],
-            "usage": self.usage
-        }
-
-    # ── 数据持久化 ──
+        return self._cmd(args, ["action", "time", "message"])
 
     def _load_tasks(self):
         """从文件加载任务"""
@@ -389,64 +430,3 @@ JSON格式示例：
 
     # ── 插件入口 ──
 
-    def handle(self, args: str) -> str:
-        """处理工具调用"""
-        if not args or not args.strip():
-            return self.usage
-
-        parts = args.strip().split(None, 1)
-        action = parts[0].lower()
-        rest = parts[1].strip() if len(parts) > 1 else ""
-
-        if action == 'add':
-            if not rest:
-                return "用法: add <时间> <描述>\n示例: add 30m 检查代码 / add 14:30 开会 / add r:2h 站会"
-            # 分离时间和描述
-            time_parts = rest.split(None, 1)
-            if len(time_parts) < 2:
-                return "请同时提供时间和描述。示例: add 30m 检查代码"
-            return self._add_task(time_parts[0], time_parts[1])
-
-        elif action == 'list':
-            return self._list_tasks()
-
-        elif action in ('delete', 'cancel', 'rm'):
-            if not rest:
-                return "用法: delete <任务ID>"
-            return self._delete_task(rest)
-
-        elif action == 'clear':
-            return self._clear_tasks()
-
-        else:
-            return f"未知操作: {action}\n可用操作: add / list / delete / clear"
-
-    def get_mcp_definition(self):
-        """返回 MCP 工具定义"""
-        return {
-            "name": "scheduler",
-            "description": "定时任务工具，设定定时提醒。到期时 AI 会自动激活并收到提醒。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["add", "list", "delete", "clear"],
-                        "description": "操作类型"
-                    },
-                    "time": {
-                        "type": "string",
-                        "description": "时间: 30m(相对) / 14:30(今日) / 2026-04-28 10:00(绝对) / r:30m(重复)"
-                    },
-                    "message": {
-                        "type": "string",
-                        "description": "任务描述/提醒内容"
-                    },
-                    "task_id": {
-                        "type": "integer",
-                        "description": "任务ID (用于 delete)"
-                    }
-                },
-                "required": ["action"]
-            }
-        }

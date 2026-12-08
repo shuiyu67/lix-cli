@@ -100,6 +100,15 @@ class ModelConnection:
         self.image_input = bool(entry.get("image_input", False))
         self.video_input = bool(entry.get("video_input", False))
         self.audio_input = bool(entry.get("audio_input", False))
+        # 思考能力：是否支持 + 可选挡位 + 当前挡位
+        self.thinking = bool(entry.get("thinking", False))
+        levels = entry.get("thinking_levels") or []
+        if isinstance(levels, str):
+            levels = [x.strip() for x in levels.replace("，", ",").split(",") if x.strip()]
+        self.thinking_levels = [str(x) for x in levels]
+        self.thinking_level = str(entry.get("thinking_default") or
+                                 (self.thinking_levels[0] if self.thinking_levels else ""))
+        self.thinking_on = True     # 无挡位时用这个开关控制是否思考
 
         # 对话历史
         self.conversation_history = []
@@ -152,6 +161,14 @@ class ModelConnection:
         self.image_input = bool(m.get("image_input", False))
         self.video_input = bool(m.get("video_input", False))
         self.audio_input = bool(m.get("audio_input", False))
+        self.thinking = bool(m.get("thinking", False))
+        levels = m.get("thinking_levels") or []
+        if isinstance(levels, str):
+            levels = [x.strip() for x in levels.replace("，", ",").split(",") if x.strip()]
+        self.thinking_levels = [str(x) for x in levels]
+        self.thinking_level = str(m.get("thinking_default") or
+                                 (self.thinking_levels[0] if self.thinking_levels else ""))
+        self.thinking_on = True
         model_registry.set_current(name)
         return True
 
@@ -224,6 +241,15 @@ class ModelConnection:
             if self.max_output:
                 body["max_tokens"] = self.max_output
 
+            # 思考挡位：只在模型声明支持思考时下发
+            #   · 声明了挡位 → OpenAI 兼容的 reasoning_effort
+            #   · 没声明挡位 → 只在关闭思考时明确下发 enable_thinking=false
+            if getattr(self, "thinking", False):
+                if getattr(self, "thinking_level", ""):
+                    body["reasoning_effort"] = self.thinking_level
+                elif not bool(getattr(self, "thinking_on", True)):
+                    body["enable_thinking"] = False
+
             # Function Calling：注入工具定义（已探测不支持的模型直接跳过）
             if tools and self._fc_supported():
                 pure_tools = []
@@ -239,6 +265,26 @@ class ModelConnection:
                     body["tool_choice"] = "auto"
 
             api_url = self._get_api_url()
+
+            # ── 流式：TUI 注入 stream_callback 时优先走 SSE，失败自动降级为一次性请求 ──
+            on_delta = getattr(self, "stream_callback", None)
+            if on_delta is not None:
+                try:
+                    text, fc_like = self._stream_chat(api_url, body, on_delta)
+                except Exception:
+                    text, fc_like = None, None
+                if text is not None:
+                    if fc_like is not None:
+                        from xcli_core.fc_tools import parse_fc_response
+                        fc_calls = parse_fc_response(fc_like)
+                        if fc_calls:
+                            return json.dumps({
+                                "_fc": True,
+                                "tool_calls": fc_calls,
+                                "raw_message": fc_like["choices"][0]["message"],
+                            }, ensure_ascii=False)
+                    return self._process_thinking_content(text) or ""
+
             response = requests.post(
                 url=api_url,
                 json=body,
@@ -269,6 +315,10 @@ class ModelConnection:
                             }, ensure_ascii=False)
 
                     ai_response = message.get("content", "")
+                    # 部分厂商（DeepSeek / 讯飞等）把思考单独放在 reasoning_content
+                    reasoning = message.get("reasoning_content") or message.get("reasoning")
+                    if reasoning:
+                        self._output_thinking(str(reasoning))
                     if ai_response:
                         ai_response = ai_response.encode("utf-8", "replace").decode("utf-8")
                         ai_response = self._process_thinking_content(ai_response)
@@ -386,8 +436,115 @@ class ModelConnection:
 
         return messages
 
+    def _output_thinking(self, text):
+        """把思考内容单独输出。
+
+        TUI 下由 app 注入 thinking_callback（浅色渲染），
+        CLI 下沿用暗灰 print。以前这里直接 print，TUI 里 stdout 归 Textual 管，
+        思考内容等于被吞掉、又已从回复里剥掉，用户完全看不到。
+        """
+        text = (text or "").strip()
+        if not text:
+            return
+        cb = getattr(self, "thinking_callback", None)
+        if cb is not None:
+            try:
+                cb(text)
+                return
+            except Exception:
+                pass
+        print(f"{Fore.LIGHTBLACK_EX}[思考] {text}{Style.RESET_ALL}")
+
+    def _stream_chat(self, api_url, body, on_delta):
+        """SSE 流式请求。
+
+        返回 (text, fc_response_like)：
+          text            —— 累积的正文
+          fc_response_like—— 若有 tool_calls，返回可交给 parse_fc_response 的伪响应，
+                             同时已通过 on_delta(None) 通知调用方丢弃已流出的正文
+        失败（非 200 / 网络异常）返回 (None, None) 由调用方降级成非流式。
+        """
+        body = dict(body)
+        body["stream"] = True
+        try:
+            resp = requests.post(api_url, json=body, headers=self._get_headers(),
+                                 stream=True, timeout=None)
+        except Exception:
+            return None, None
+        if resp.status_code != 200:
+            return None, None
+
+        pieces, reasoning = [], []
+        tc_acc = {}
+        try:
+            for raw in resp.iter_lines():
+                if not raw:
+                    continue
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload in ("[DONE]", ""):
+                    if payload == "[DONE]":
+                        break
+                    continue
+                try:
+                    obj = json.loads(payload)
+                except Exception:
+                    continue
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    pieces.append(piece)
+                    try:
+                        on_delta(piece)
+                    except Exception:
+                        pass
+                rsn = delta.get("reasoning_content") or delta.get("reasoning")
+                if rsn:
+                    reasoning.append(str(rsn))
+                for tc in (delta.get("tool_calls") or []):
+                    idx = tc.get("index", 0)
+                    slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        slot["arguments"] += fn["arguments"]
+        except Exception:
+            pass
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+        if reasoning:
+            self._output_thinking("".join(reasoning))
+
+        text = "".join(pieces)
+        if tc_acc:
+            # 这一轮其实是工具调用：已流出的文字作废，让调用方清屏
+            try:
+                on_delta(None)
+            except Exception:
+                pass
+            calls = []
+            for i in sorted(tc_acc):
+                slot = tc_acc[i]
+                calls.append({"id": slot["id"] or f"call_{i}", "type": "function",
+                              "function": {"name": slot["name"],
+                                           "arguments": slot["arguments"] or "{}"}})
+            return text, {"choices": [{"message": {"content": text, "tool_calls": calls}}]}
+        return text, None
+
     def _process_thinking_content(self, response):
-        """处理思考内容，将思考部分以灰色文本显示"""
+        """处理 <think>…</think>：思考单独浅色输出，正文返回"""
         if not self.thinking_start_marker or not self.thinking_end_marker:
             return response
 
@@ -400,7 +557,7 @@ class ModelConnection:
                     thinking_content = thinking_part.strip()
                     reply_content = reply_part.strip()
                     if thinking_content:
-                        print(f"{Fore.LIGHTBLACK_EX}[思考: {thinking_content}]{Style.RESET_ALL}")
+                        self._output_thinking(thinking_content)
                     return reply_content if reply_content else ""
 
         return response
@@ -460,14 +617,14 @@ class ModelConnection:
         print(f"{Fore.GREEN}已切换模型为: {model_name}{Style.RESET_ALL}")
 
     def context_window(self):
-        """最大输入（token）—— 用户添加模型时必填；旧条目兜底查表/128000。"""
+        """上下文（token）—— 添加模型时按 K 输入；未填兜底 128K = 131072。"""
         if self.max_input:
             return self.max_input
         model = (self.model or "").lower()
         for key, win in MODEL_CONTEXT_WINDOWS.items():
             if key and key in model:
                 return win
-        return 128000
+        return 131072
 
     @property
     def max_input_tokens(self):

@@ -3,7 +3,8 @@
 验证:
 1. 统一模型连接器（ModelConnection，引擎架构已删）暴露 max_input_tokens
    且返回正整数（API 契约）。
-2. 系统依据 max_input_tokens 的 70% 自动判定压缩（should_compress）。
+2. 系统依据 max_input_tokens 的 90% 自动判定压缩（should_compress）；
+   消息条数不再作为触发条件，上游不返回 usage 时用本地估算兜底。
 """
 import os
 import sys
@@ -73,8 +74,35 @@ def test_should_compress_token_aware_below_threshold():
     assert mgr.should_compress(_conv(5), prompt_tokens=6000, max_input_tokens=10000, ratio=0.7) is False
 
 
-def test_should_compress_message_count_fallback():
+def test_should_compress_ignores_message_count():
+    """消息条数不再是触发条件：只保留 90% 阈值与手动 /compress"""
     mgr = _mgr()
-    # 无 token 信息，仅消息数 > 50 → 兜底触发
-    assert mgr.should_compress(_conv(60)) is True
-    assert mgr.should_compress(_conv(10)) is False
+    assert mgr.should_compress(_conv(200)) is False
+    assert mgr.should_compress(_conv(200), None, None) is False
+    # 200 条短消息离 90% 还很远
+    assert mgr.should_compress(_conv(200), None, 131072) is False
+
+
+def test_should_compress_default_ratio_is_90pct():
+    mgr = _mgr()
+    assert mgr.compress_ratio == 0.9
+    assert mgr.should_compress(_conv(3), 899, 1000) is False
+    assert mgr.should_compress(_conv(3), 900, 1000) is True
+
+
+def test_should_compress_estimates_when_usage_missing():
+    """上游不返回 usage 时用本地估算，超 90% 仍能触发"""
+    mgr = _mgr()
+    big = [{"role": "user", "content": "中" * 400000}]
+    assert mgr.estimate_tokens(big) > 131072
+    assert mgr.should_compress(big, None, 131072) is True
+
+
+def test_context_window_default_is_128k():
+    """未填 max_input 的旧条目兜底 128K = 131072"""
+    from xcli_core.model_conn import ModelConnection
+    conn = ModelConnection("legacy", {
+        "name": "legacy", "base_url": "https://api.deepseek.com/v1",
+        "api_key": "sk", "model": "unknown-model-xyz",
+    })
+    assert conn.max_input_tokens == 131072

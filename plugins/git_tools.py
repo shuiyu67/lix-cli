@@ -6,12 +6,17 @@ import os
 import re
 import subprocess
 from typing import Tuple, Optional
+from skills.base import LiuginSkill, SkillResult
 
 
-class Liugin:
+class Liugin(LiuginSkill):
     """Git 版本控制 - 基础操作 + 工作流自动化"""
 
     def __init__(self):
+        super().__init__()
+        self.name = "git_tools"
+        self.description = "Git 版本控制工具 - 状态/差异/提交/分支/克隆 + 工作流自动化"
+        self.tags = ["git", "版本控制", "提交", "commit", "分支", "branch", "diff", "stash"]
         self.usage = """Git 版本控制工具
 
 基础操作:
@@ -44,38 +49,73 @@ class Liugin:
 """
         self.cli = None
 
+    @property
+    def input_schema(self):
+        return {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["status", "diff", "log", "add", "commit", "branch",
+                             "checkout", "stash", "show", "blame", "remote", "init",
+                             "clone", "smart-commit", "changelog", "summary",
+                             "contributors", "stale"],
+                    "description": "Git 操作名。也可以直接写原生 git 子命令（如 pull、push），会原样透传"
+                },
+                "args": {
+                    "type": "string",
+                    "description": "该操作的参数，如文件路径、提交信息、分支名"
+                }
+            },
+            "required": ["operation"]
+        }
+
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            rest = str(kwargs.get("args", "") or "")
+            cwd = self._get_cwd()
+
+            handlers = {
+                "status": lambda r: self._status(cwd),
+                "diff": lambda r: self._diff(r, cwd),
+                "log": lambda r: self._log(r, cwd),
+                "add": lambda r: self._add(r, cwd),
+                "commit": lambda r: self._commit(r, cwd),
+                "branch": lambda r: self._branch(r, cwd),
+                "checkout": lambda r: self._checkout(r, cwd),
+                "stash": lambda r: self._stash(r, cwd),
+                "show": lambda r: self._show(r, cwd),
+                "blame": lambda r: self._blame(r, cwd),
+                "remote": lambda r: self._remote(cwd),
+                "init": lambda r: self._init(r, cwd),
+                "clone": lambda r: self._clone(r, cwd),
+                "smart-commit": lambda r: self._smart_commit(r, cwd),
+                "changelog": lambda r: self._changelog(r, cwd),
+                "summary": lambda r: self._summary(cwd),
+                "contributors": lambda r: self._contributors(cwd),
+                "stale": lambda r: self._stale(r, cwd),
+            }
+
+            handler = handlers.get(operation)
+            if handler:
+                return self._wrap(handler(rest))
+
+            # 回退：未收录的子命令直接透传给 git
+            cmd = operation + ((" " + rest) if rest else "")
+            ok, output = self._run_git(cmd.split(), cwd)
+            if ok:
+                return SkillResult(success=True, message=output or "执行完成")
+            return SkillResult(success=False, error=f"Git 错误: {output}")
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"Git 工具错误: {e}")
+
     def set_cli(self, cli):
         self.cli = cli
-
-    def get_tool_info(self):
-        return {
-            "name": "git_tools",
-            "description": "Git 版本控制 - 状态查看、提交、分支管理、diff、历史、blame、工作流自动化",
-            "keywords": ["git", "版本控制", "提交", "分支", "commit", "branch", "status", "diff",
-                         "changelog", "log", "blame", "stash", "checkout", "merge"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "git_tools",
-            "description": "Git 版本控制工具",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {"type": "string", "description": "Git 操作"},
-                    "args": {"type": "string", "description": "操作参数"}
-                },
-                "required": ["operation"]
-            }
-        }
-
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        args = arguments.get("args", "")
-        return f"{op} {args}".strip()
-
-    # ── 执行 Git 命令 ──
 
     def _run_git(self, args: list, cwd: Optional[str] = None) -> Tuple[bool, str]:
         try:
@@ -109,52 +149,6 @@ class Liugin:
         return None
 
     # ── 路由 ──
-
-    def handle(self, args: str) -> str:
-        try:
-            parts = args.strip().split(maxsplit=1)
-            if not parts:
-                return self._status()
-
-            op = parts[0].lower()
-            rest = parts[1] if len(parts) > 1 else ""
-            cwd = self._get_cwd()
-
-            handlers = {
-                # 基础
-                "status": lambda r: self._status(cwd),
-                "diff": lambda r: self._diff(r, cwd),
-                "log": lambda r: self._log(r, cwd),
-                "add": lambda r: self._add(r, cwd),
-                "commit": lambda r: self._commit(r, cwd),
-                "branch": lambda r: self._branch(r, cwd),
-                "checkout": lambda r: self._checkout(r, cwd),
-                "stash": lambda r: self._stash(r, cwd),
-                "show": lambda r: self._show(r, cwd),
-                "blame": lambda r: self._blame(r, cwd),
-                "remote": lambda r: self._remote(cwd),
-                "init": lambda r: self._init(r, cwd),
-                "clone": lambda r: self._clone(r, cwd),
-                # 工作流
-                "smart-commit": lambda r: self._smart_commit(r, cwd),
-                "changelog": lambda r: self._changelog(r, cwd),
-                "summary": lambda r: self._summary(cwd),
-                "contributors": lambda r: self._contributors(cwd),
-                "stale": lambda r: self._stale(r, cwd),
-            }
-
-            handler = handlers.get(op)
-            if handler:
-                return handler(rest)
-
-            # 回退：直接执行 git 命令
-            ok, output = self._run_git(args.split(), cwd)
-            return output if ok else f"Git 错误: {output}"
-
-        except Exception as e:
-            return f"Git 工具错误: {str(e)}"
-
-    # ── 基础操作 ──
 
     def _status(self, cwd=None) -> str:
         ok, output = self._run_git(["status", "--porcelain"], cwd)

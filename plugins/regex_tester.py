@@ -9,80 +9,110 @@ import os
 from typing import List
 
 
-class Liugin:
-    """正则表达式测试器 - 测试、调试、管理正则"""
+from skills.base import LiuginSkill, SkillResult
+
+
+class Liugin(LiuginSkill):
+    """正则表达式测试器 - 测试、调试、管理正则
+
+    协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
+    """
 
     def __init__(self):
-        self.usage = """正则表达式测试器
-
-操作:
-  test <正则> <文本> [-f flags]   - 测试正则是否匹配
-  match <正则> <文本> [-f flags]  - 提取所有匹配项
-  replace <正则> <文本> <替换>    - 测试替换
-  groups <正则> <文本>            - 显示分组信息
-  explain <正则>                  - 解释正则含义
-  flags <正则> <文本>             - 测试不同标志组合
-  pattern [名称]                  - 列出/查看常用模式
-  save <名称> <正则> [-d 描述]   - 保存自定义模式
-  delete_pattern <名称>          - 删除自定义模式
-  bench <正则> <文本> [-n 次数]  - 性能测试
-
-标志 (flags):
-  i - 忽略大小写  m - 多行模式  s - 点匹配换行
-  x - 详细模式    a - ASCII模式
-
-示例:
-  regex_tester test "\\d+" "abc123def456"
-  regex_tester match "[a-z]+@[a-z]+\\.[a-z]+" "test@example.com foo@bar.org"
-  regex_tester groups "(\\w+)@(\\w+)\\.(\\w+)" "user@domain.com"
-  regex_tester explain "[a-z]+@\\w+\\.\\w+"
-  regex_tester pattern email
-"""
-        self.cli = None
+        super().__init__()
+        self.name = "regex_tester"
+        self.description = "正则表达式测试器 - 测试匹配、提取、替换、解释、常用模式库"
+        self.tags = ["正则", "regex", "匹配", "表达式", "测试", "替换", "提取", "模式"]
+        self.usage = """regex_tester 用法：
+{"operation": "test", "pattern": "\\\\d+", "text": "abc123"}
+{"operation": "match", "pattern": "[a-z]+", "text": "abc def", "flags": "i"}
+{"operation": "replace", "pattern": "\\\\d+", "text": "a1b2", "replacement": "#"}
+{"operation": "explain", "pattern": "[a-z]+@\\\\w+\\\\.\\\\w+"}
+{"operation": "pattern", "name": "email"}"""
         self.patterns_file = "regex_patterns.json"
         self.custom_patterns = self._load_patterns()
 
-    def set_cli(self, cli):
-        self.cli = cli
-
-    def get_tool_info(self):
+    @property
+    def input_schema(self):
         return {
-            "name": "regex_tester",
-            "description": "正则表达式测试器 - 测试匹配、提取、替换、解释、常用模式库",
-            "keywords": ["正则", "regex", "匹配", "表达式", "测试", "替换", "提取", "模式"],
-            "usage": self.usage
-        }
-
-    def get_mcp_definition(self):
-        return {
-            "name": "regex_tester",
-            "description": "正则表达式测试器，支持匹配测试、提取、替换、解释、性能测试",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "operation": {
-                        "type": "string",
-                        "enum": ["test", "match", "replace", "groups", "explain",
-                                 "flags", "pattern", "save", "bench"],
-                        "description": "操作类型"
-                    },
-                    "pattern": {"type": "string", "description": "正则表达式"},
-                    "text": {"type": "string", "description": "测试文本"},
-                    "replacement": {"type": "string", "description": "替换文本"},
-                    "flags": {"type": "string", "description": "标志 (i/m/s/x)"},
-                    "name": {"type": "string", "description": "模式名称"},
-                    "description": {"type": "string", "description": "模式描述"},
-                    "count": {"type": "integer", "description": "测试次数"}
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["test", "match", "replace", "groups", "explain",
+                             "flags", "pattern", "save", "delete_pattern", "bench"],
+                    "description": (
+                        "test=测试匹配 / match=提取全部 / replace=替换 / groups=分组 / "
+                        "explain=解释 / flags=标志组合 / pattern=常用模式 / "
+                        "save=保存模式 / delete_pattern=删除模式 / bench=性能测试"
+                    )
                 },
-                "required": ["operation"]
-            }
+                "pattern": {"type": "string", "description": "正则表达式"},
+                "text": {"type": "string", "description": "测试文本"},
+                "replacement": {"type": "string", "description": "替换文本（replace 用）"},
+                "flags": {"type": "string", "description": "标志组合 i/m/s/x"},
+                "name": {"type": "string", "description": "模式名称（pattern/save/delete_pattern 用）"},
+                "description": {"type": "string", "description": "模式描述（save 用）"},
+                "count": {"type": "integer", "description": "测试次数（bench 用）"}
+            },
+            "required": ["operation"]
         }
 
-    def convert_mcp_args(self, arguments):
-        op = arguments.get("operation", "")
-        pattern = arguments.get("pattern", "")
-        text = arguments.get("text", "")
-        return f"{op} {pattern} {text}".strip()
+    def execute(self, **kwargs) -> SkillResult:
+        try:
+            operation = str(kwargs.get("operation", "") or "").strip().lower()
+            if not operation:
+                return SkillResult(success=False, error="缺少参数: operation")
+
+            pattern = kwargs.get("pattern") or ""
+            text = kwargs.get("text") or ""
+            replacement = kwargs.get("replacement") or ""
+            flags = kwargs.get("flags") or ""
+            name = kwargs.get("name") or ""
+            description = kwargs.get("description") or ""
+            count = kwargs.get("count")
+
+            parts: List[str] = []
+
+            if operation in ("test", "match", "groups", "flags"):
+                parts = [str(pattern), str(text)]
+                if flags:
+                    parts += ["-f", str(flags)]
+            elif operation == "replace":
+                parts = [str(pattern), str(text), str(replacement)]
+            elif operation == "explain":
+                parts = [str(pattern)]
+            elif operation == "pattern":
+                parts = [str(name)] if name else []
+            elif operation == "save":
+                parts = [str(name), str(pattern)]
+                if description:
+                    parts += ["-d", str(description)]
+            elif operation == "delete_pattern":
+                parts = [str(name)]
+            elif operation == "bench":
+                parts = [str(pattern), str(text)]
+                if count:
+                    parts += ["-n", str(count)]
+            else:
+                return SkillResult(success=False, error=f"不支持的操作 '{operation}'")
+
+            handlers = {
+                "test": self._op_test,
+                "match": self._op_match,
+                "replace": self._op_replace,
+                "groups": self._op_groups,
+                "explain": self._op_explain,
+                "flags": self._op_flags,
+                "pattern": self._op_pattern,
+                "save": self._op_save,
+                "delete_pattern": self._op_delete_pattern,
+                "bench": self._op_bench,
+            }
+            return self._wrap(handlers[operation](parts))
+
+        except Exception as e:
+            return SkillResult(success=False, error=f"正则测试错误: {e}")
 
     def _load_patterns(self):
         try:
@@ -117,34 +147,6 @@ class Liugin:
             "number": {"pattern": r"-?\d+\.?\d*", "desc": "数字（整数/浮点）"},
             "word": {"pattern": r"\b\w+\b", "desc": "单词"},
         }
-
-    def handle(self, args: str) -> str:
-        try:
-            parts = self._parse_args(args)
-            if not parts:
-                return "错误：请提供操作类型"
-
-            operation = parts[0].lower()
-            handlers = {
-                "test": self._op_test,
-                "match": self._op_match,
-                "replace": self._op_replace,
-                "groups": self._op_groups,
-                "explain": self._op_explain,
-                "flags": self._op_flags,
-                "pattern": self._op_pattern,
-                "save": self._op_save,
-                "delete_pattern": self._op_delete_pattern,
-                "bench": self._op_bench,
-            }
-
-            handler = handlers.get(operation)
-            if not handler:
-                return f"错误：不支持的操作 '{operation}'"
-            return handler(parts[1:])
-
-        except Exception as e:
-            return f"正则测试错误: {str(e)}"
 
     def _parse_args(self, args: str) -> List[str]:
         parts, current, in_quotes, qc = [], "", False, None
