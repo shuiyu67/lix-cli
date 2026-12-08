@@ -50,6 +50,9 @@ memory/
 generated_*.png
 screenshots/gen_*.png
 
+# PyInstaller
+*.spec
+
 # 临时文件
 *.tmp
 *.bak

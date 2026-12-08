@@ -26,11 +26,30 @@ from datetime import datetime
 import platform
 
 # <input> 特殊语法：配置模型时可用它交互式询问用户并获取输入
-try:
-    from lix_core.config import resolve_input_value
-except Exception:
-    def resolve_input_value(value, field_name="", default_prompt=None):
+#   <input>            → 用默认提示询问
+#   <input:提示语>      → 用自定义提示语询问
+# 实现内联而非 import lix_core：后者会触发包 __init__ 链式导入，
+# 把 numpy/pygame/cv2 全打进启动器 exe（实测 131MB），启动器只需要这一个函数。
+_INPUT_PATTERN = re.compile(r"<input(?::([^>]*))?>")
+
+
+def resolve_input_value(value, field_name="", default_prompt=None):
+    """解析配置值中的 <input> 特殊语法，交互式询问用户并返回输入。"""
+    if not isinstance(value, str) or "<input" not in value:
         return value
+
+    def _ask(match):
+        label = (match.group(1) or "").strip()
+        prompt = label or default_prompt or (f"请输入{field_name}" if field_name else "请输入")
+        prompt = prompt.rstrip()
+        if prompt and not prompt.endswith((":", "：", "?", "？", "!", "！", " ")):
+            prompt += ": "
+        try:
+            return input(f"\033[36m{prompt}\033[0m").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+
+    return _INPUT_PATTERN.sub(_ask, value)
 
 # ── 编码设置 ──
 if sys.stdout.encoding != 'utf-8':
@@ -647,7 +666,7 @@ class Launcher:
         self.clear()
         print()
         print(c('  ┌────────────────────────────────────────────────┐', S.CYAN))
-        print(c('  │       小 狸  Pro-CLI  智 能 启 动 器          │', S.CYAN))
+        print(c('  │              Lix CLI 智能启动器               │', S.CYAN))
         print(c('  └────────────────────────────────────────────────┘', S.CYAN))
         print(f"\n  {c('第一次用？一路回车就行，全部有默认值。', S.DIM)}")
 
