@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core.memory import MemoryManager
+from lix_core.memory import MemoryManager
 
 
 class FakeEngine:

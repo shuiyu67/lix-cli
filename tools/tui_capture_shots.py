@@ -33,7 +33,7 @@ class FakeCli:
         pass
 
 
-from xcli_core.tui import LixTUI  # noqa: E402
+from lix_core.tui import LixTUI  # noqa: E402
 
 
 def shot(app, name):

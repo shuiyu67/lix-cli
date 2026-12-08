@@ -5,7 +5,7 @@
   POST /v1/chat/completions  → 按 model 名路由到对应调用格式（引擎）的 chat_completions
 
 用法:
-    python -m xcli_core.openai_proxy [--port 8787]
+    python -m lix_core.openai_proxy [--port 8787]
 仅绑定 127.0.0.1，不做鉴权（本机回环）。
 """
 
@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core import model_registry  # noqa: E402
-from xcli_core.model_conn import ModelConnection  # noqa: E402
+from lix_core import model_registry  # noqa: E402
+from lix_core.model_conn import ModelConnection  # noqa: E402
 
 PORT_DEFAULT = 8787
 

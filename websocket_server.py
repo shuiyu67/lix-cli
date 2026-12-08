@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Optional, Dict, List
 
 try:
-    from xcli_core.tool_result import normalize_tool_text
+    from lix_core.tool_result import normalize_tool_text
 except Exception:
     def normalize_tool_text(result, default="无结果"):
         """兜底归一化：ToolResult / dict / str 统一成字符串"""

@@ -169,7 +169,7 @@ class BaseAICLI:
     def _get_default_engine_name(self):
         """默认模型名：模型注册表的 current 指针"""
         try:
-            from xcli_core import model_registry
+            from lix_core import model_registry
             models, current = model_registry.list_models()
             if current:
                 return current
@@ -187,8 +187,8 @@ class BaseAICLI:
         vprint(f"{Fore.GREEN}正在加载已配置模型...{Style.RESET_ALL}")
         self.engines = {}
         try:
-            from xcli_core.model_conn import ModelConnection
-            from xcli_core import model_registry
+            from lix_core.model_conn import ModelConnection
+            from lix_core import model_registry
             models, _current = model_registry.list_models()
         except Exception as e:
             logger.error(f"加载模型注册表失败: {e}")
@@ -364,7 +364,7 @@ class BaseAICLI:
 
     def _model_test(self, eng, name):
         """/model test [名称]：对已保存的模型重测连通性（默认当前模型）"""
-        from xcli_core.model_registry import test_model_connection
+        from lix_core.model_registry import test_model_connection
         target = name or getattr(eng, "current_model_name", lambda: None)()
         try:
             models, _current = eng.list_registry_models()
@@ -381,7 +381,7 @@ class BaseAICLI:
 
     def _model_add_interactive(self, eng):
         """添加模型 = 主流 harness 四步：① 填参数 ② 测试连接 ③ 确认 ④ 保存"""
-        from xcli_core.model_registry import test_model_connection
+        from lix_core.model_registry import test_model_connection
         print(f"{Fore.CYAN}添加模型（OpenAI 兼容格式）· 共 4 步{Style.RESET_ALL}")
         while True:
             data = self._model_ask_params(step=1)
@@ -525,7 +525,7 @@ class BaseAICLI:
         /providers           列出全部内置 Provider 及是否已配置 key
         /providers <名称>    显示该 Provider 的连接参数（base_url / model / 协议）
         """
-        from xcli_core.provider_router import (
+        from lix_core.provider_router import (
             list_providers, provider_summary, resolve_provider, PROVIDER_PRESETS,
         )
         try:

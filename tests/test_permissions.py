@@ -1,5 +1,5 @@
 """声明式权限（allow/ask/deny）回归测试。不触真实引擎/网络。"""
-from xcli_core.safety import SafetyLayer, MODE_UNRESTRICTED, MODE_NORMAL
+from lix_core.safety import SafetyLayer, MODE_UNRESTRICTED, MODE_NORMAL
 
 
 def _new_safety(allow=None, ask=None, deny=None, mode=MODE_NORMAL):

@@ -18,7 +18,7 @@ if PROJECT_ROOT not in sys.path:
 
 def _connections():
     """按 5+3 契约构造若干模型连接（含显式限额与旧条目兜底两种）"""
-    from xcli_core.model_conn import ModelConnection
+    from lix_core.model_conn import ModelConnection
     return {
         "explicit": ModelConnection("explicit", {
             "name": "explicit", "base_url": "https://api.openai.com/v1",
@@ -54,7 +54,7 @@ def test_max_input_tokens_positive():
 
 
 def _mgr():
-    from xcli_core.memory import MemoryManager
+    from lix_core.memory import MemoryManager
     return MemoryManager(project_dir=PROJECT_ROOT)
 
 
@@ -100,7 +100,7 @@ def test_should_compress_estimates_when_usage_missing():
 
 def test_context_window_default_is_128k():
     """未填 max_input 的旧条目兜底 128K = 131072"""
-    from xcli_core.model_conn import ModelConnection
+    from lix_core.model_conn import ModelConnection
     conn = ModelConnection("legacy", {
         "name": "legacy", "base_url": "https://api.deepseek.com/v1",
         "api_key": "sk", "model": "unknown-model-xyz",

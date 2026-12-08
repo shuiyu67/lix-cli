@@ -27,7 +27,7 @@ import platform
 
 # <input> 特殊语法：配置模型时可用它交互式询问用户并获取输入
 try:
-    from xcli_core.config import resolve_input_value
+    from lix_core.config import resolve_input_value
 except Exception:
     def resolve_input_value(value, field_name="", default_prompt=None):
         return value
@@ -421,7 +421,7 @@ class Launcher:
 
     def _model_registry(self):
         sys.path.insert(0, str(self.project_dir))
-        from xcli_core import model_registry
+        from lix_core import model_registry
         return model_registry
 
     def scan_models(self):
@@ -845,7 +845,7 @@ def run_wizard_app(launcher):
             # done → 启动主程序
             self.exit()
             try:
-                from xcli_core.notify_sound import play
+                from lix_core.notify_sound import play
                 play("special")   # 向导完成彩蛋音
             except Exception:
                 pass

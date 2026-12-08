@@ -14,8 +14,8 @@
   - 诊断推送自动携带 py_detect 的中文解释 + 修复建议
 
 用法:
-  python -m xcli_core.local_lsp_server
-  或配置进 config.json 的 lspServers: {"command": "python", "args": ["-m", "xcli_core.local_lsp_server"]}
+  python -m lix_core.local_lsp_server
+  或配置进 config.json 的 lspServers: {"command": "python", "args": ["-m", "lix_core.local_lsp_server"]}
 
 支持的 LSP 方法:
   initialize / initialized / shutdown / exit

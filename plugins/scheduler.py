@@ -331,7 +331,7 @@ class Liugin(LiuginSkill):
 
         # 发送系统通知
         try:
-            from xcli_core.notification import notify_task_complete
+            from lix_core.notification import notify_task_complete
             notify_task_complete(f"定时提醒: {message}")
         except Exception:
             pass

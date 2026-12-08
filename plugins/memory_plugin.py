@@ -1,5 +1,5 @@
 """
-记忆系统插件 — 包装 xcli_core/memory.py 中的 MemoryManager
+记忆系统插件 — 包装 lix_core/memory.py 中的 MemoryManager
 使 AI 可以通过工具接口读写日记、搜索记忆、管理聊天记录
 
 协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
@@ -12,7 +12,7 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(current_dir)
 sys.path.insert(0, project_root)
 
-from xcli_core.memory import MemoryManager
+from lix_core.memory import MemoryManager
 from skills.base import LiuginSkill, SkillResult
 
 

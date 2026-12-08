@@ -1121,7 +1121,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         # 回退 rich 面板 TUI（textual 不可用时）
         try:
             from .rich_tui import RichTUI
-            from xcli_core.constants import VERSION as _V
+            from lix_core.constants import VERSION as _V
             tui = RichTUI(self)
             tui.version = _V
             tui.set_status(

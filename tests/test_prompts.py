@@ -1,6 +1,6 @@
 """固定系统提示词（施工方规则）必须每次注入，且在系统提示最前面。"""
-from xcli_core.prompts import AGENT_RULES
-from xcli_core.cli_core import AICLI
+from lix_core.prompts import AGENT_RULES
+from lix_core.cli_core import AICLI
 
 
 class _Mgr:

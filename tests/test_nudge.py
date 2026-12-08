@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from xcli_core import cli_core
+from lix_core import cli_core
 
 
 class _Mgr:

@@ -8,8 +8,8 @@ import tempfile
 
 import pytest
 
-from xcli_core import model_registry as mr
-import xcli_core.model_conn as oe_mod
+from lix_core import model_registry as mr
+import lix_core.model_conn as oe_mod
 
 
 @pytest.fixture
@@ -127,7 +127,7 @@ def test_engine_does_not_clobber_existing_set_model(tmp_config):
 
 def _make_fake_cli(eng):
     """复制 cli_base 的模型命令方法到轻量对象，避免实例化整个 CliBase。"""
-    from xcli_core import cli_base
+    from lix_core import cli_base
     cls = type("FakeCli", (), {})
     cls.handle_model_command = cli_base.BaseAICLI.handle_model_command
     cls._model_list = cli_base.BaseAICLI._model_list
@@ -180,7 +180,7 @@ def test_cli_model_add_interactive(tmp_config, monkeypatch):
     cli.current_model = None
 
     # 不真的联网：测连直接返回成功
-    import xcli_core.model_registry as mr
+    import lix_core.model_registry as mr
     monkeypatch.setattr(mr, "test_model_connection",
                         lambda entry, timeout=12: {"ok": True, "latency_ms": 5,
                                                    "models_ok": True, "chat_ok": True,
@@ -208,7 +208,7 @@ def test_cli_model_add_aborts_when_test_fails(tmp_config, monkeypatch):
     cli.current_engine = eng
     cli.current_model = None
 
-    import xcli_core.model_registry as mr
+    import lix_core.model_registry as mr
     monkeypatch.setattr(mr, "test_model_connection",
                         lambda entry, timeout=12: {"ok": False, "latency_ms": 3,
                                                    "models_ok": False, "chat_ok": False,

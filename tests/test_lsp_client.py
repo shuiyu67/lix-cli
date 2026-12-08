@@ -197,7 +197,7 @@ def test_unified_manager_bridges_lsp(fake_server, tmp_path, monkeypatch):
                                   "disabled": False}},
     }
 
-    import xcli_core.config as xcfg
+    import lix_core.config as xcfg
     monkeypatch.setattr(xcfg, "load_config", lambda: cfg)
     try:
         import config as root_cfg
@@ -237,7 +237,7 @@ def test_unified_manager_bridges_lsp(fake_server, tmp_path, monkeypatch):
 def test_lsp_skip_when_no_servers_configured(tmp_path, monkeypatch):
     # noch keinen LSP-Server -> keine lsp__ Tools
     cfg = {"mcpServers": {}, "lspServers": {}}
-    import xcli_core.config as xcfg
+    import lix_core.config as xcfg
     monkeypatch.setattr(xcfg, "load_config", lambda: cfg)
     try:
         import config as root_cfg
@@ -259,7 +259,7 @@ def test_lsp_skip_when_no_servers_configured(tmp_path, monkeypatch):
 
 def test_fc_tools_includes_lsp(tmp_path, monkeypatch, fake_server):
     """验证 lsp__* 工具能经 get_mcp_tools 进入 fc_tools 保真输出"""
-    import xcli_core.config as xcfg
+    import lix_core.config as xcfg
     cfg = {"mcpServers": {},
            "lspServers": {"python": {"command": sys.executable, "args": [fake_server]}}}
     monkeypatch.setattr(xcfg, "load_config", lambda: cfg)
@@ -270,7 +270,7 @@ def test_fc_tools_includes_lsp(tmp_path, monkeypatch, fake_server):
         pass
 
     import unified_tool_manager as utm
-    import xcli_core.fc_tools as fc_tools
+    import lix_core.fc_tools as fc_tools
 
     mgr = utm.UnifiedToolManager()
     mgr.initialize(

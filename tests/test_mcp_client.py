@@ -24,7 +24,7 @@ if ROOT not in sys.path:
 
 from mcp_client import McpClient, McpClientManager  # noqa: E402
 import unified_tool_manager as utm  # noqa: E402
-from xcli_core.fc_tools import mcp_to_openai_tools  # noqa: E402
+from lix_core.fc_tools import mcp_to_openai_tools  # noqa: E402
 
 # fake MCP server：实现 initialize / tools/list / tools/call / ping，
 # 以及一个 echo 工具（inputSchema 保真）。与 mcp_server.py 协议对称。
@@ -138,7 +138,7 @@ def test_unified_manager_bridges_external_mcp(tmp_path, monkeypatch):
     fake.write_text(FAKE_SERVER_SRC)
     cfg = {"mcpServers": {"fake": {"command": sys.executable, "args": [str(fake)]}}}
 
-    import xcli_core.config as xcfg
+    import lix_core.config as xcfg
     monkeypatch.setattr(xcfg, "load_config", lambda: cfg)
     try:
         import config as root_cfg

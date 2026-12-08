@@ -16,8 +16,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from xcli_core.cli_history import HistoryMixin  # noqa: E402
-from xcli_core.workspace import WorkspaceManager, encode_slug  # noqa: E402
+from lix_core.cli_history import HistoryMixin  # noqa: E402
+from lix_core.workspace import WorkspaceManager, encode_slug  # noqa: E402
 
 
 class _FakeMemory:

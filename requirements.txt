@@ -10,7 +10,7 @@ Pillow               # import PIL
 opencv-python        # import cv2（仅视频播放功能）
 numpy
 ascii-magic          # import ascii_magic（可选，图像转字符画）
-pygame               # 任务提示音（xcli_core/notify_sound）
+pygame               # 任务提示音（lix_core/notify_sound）
 textual              # TUI（不可用时自动回退 rich 面板）
 rich
 

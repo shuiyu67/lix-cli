@@ -18,24 +18,24 @@ import requests
 from colorama import Fore, Style
 
 try:
-    from xcli_core.config import get_system_config
+    from lix_core.config import get_system_config
 except Exception:
     def get_system_config(key, default=None):
         return default
 
 try:
-    from xcli_core import model_registry
+    from lix_core import model_registry
 except Exception:
     model_registry = None
 
 try:
-    from xcli_core.verbose import vprint
+    from lix_core.verbose import vprint
 except Exception:
     def vprint(*args, **kwargs):
         pass
 
 try:
-    from xcli_core.tool_result import normalize_tool_text
+    from lix_core.tool_result import normalize_tool_text
 except Exception:
     def normalize_tool_text(result, default="无结果"):
         if result is None:
@@ -204,7 +204,7 @@ class ModelConnection:
     def _fc_supported(self):
         """当前 (base_url, model) 是否支持 function calling（未探测过默认支持）"""
         try:
-            from xcli_core.fc_tools import supports_fc
+            from lix_core.fc_tools import supports_fc
             return supports_fc(self.base_url, self.model)
         except Exception:
             return True
@@ -212,7 +212,7 @@ class ModelConnection:
     def _mark_fc_unsupported(self):
         """降级成功后记住该模型不支持 FC，后续请求不再带 tools"""
         try:
-            from xcli_core.fc_tools import mark_fc_unsupported
+            from lix_core.fc_tools import mark_fc_unsupported
             if mark_fc_unsupported(self.base_url, self.model):
                 print(f"{Fore.CYAN}已记住 {self.model} 不支持 FC，后续请求将跳过工具字段"
                       f"{Style.RESET_ALL}")
@@ -275,7 +275,7 @@ class ModelConnection:
                     text, fc_like = None, None
                 if text is not None:
                     if fc_like is not None:
-                        from xcli_core.fc_tools import parse_fc_response
+                        from lix_core.fc_tools import parse_fc_response
                         fc_calls = parse_fc_response(fc_like)
                         if fc_calls:
                             return json.dumps({
@@ -305,7 +305,7 @@ class ModelConnection:
 
                     tool_calls_raw = message.get("tool_calls")
                     if tool_calls_raw:
-                        from xcli_core.fc_tools import parse_fc_response
+                        from lix_core.fc_tools import parse_fc_response
                         fc_calls = parse_fc_response(response_data)
                         if fc_calls:
                             return json.dumps({

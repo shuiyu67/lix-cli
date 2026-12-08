@@ -3,7 +3,7 @@ import os
 import tempfile
 import textwrap
 
-from xcli_core.agent_manager import AgentManager, AgentDef
+from lix_core.agent_manager import AgentManager, AgentDef
 
 
 def _write(path, text):

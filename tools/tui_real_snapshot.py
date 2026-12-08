@@ -13,7 +13,7 @@ import asyncio
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core.tui import LixTUI, TEXTUAL_AVAILABLE
+from lix_core.tui import LixTUI, TEXTUAL_AVAILABLE
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".tui_snapshots")
 

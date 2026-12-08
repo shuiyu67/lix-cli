@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from xcli_core.model_conn import ModelConnection
+from lix_core.model_conn import ModelConnection
 
 
 class _SSEHandler(BaseHTTPRequestHandler):

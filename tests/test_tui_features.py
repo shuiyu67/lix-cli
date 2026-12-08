@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from xcli_core.tui import LixTUI, TEXTUAL_AVAILABLE
+from lix_core.tui import LixTUI, TEXTUAL_AVAILABLE
 
 pytestmark = pytest.mark.skipif(not TEXTUAL_AVAILABLE, reason="textual 未安装")
 

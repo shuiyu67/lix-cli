@@ -9,7 +9,7 @@
 因此对应断言一并删除。
 """
 
-from xcli_core.fc_tools import mcp_to_openai_tools
+from lix_core.fc_tools import mcp_to_openai_tools
 
 
 def _mcp(name, desc="d"):

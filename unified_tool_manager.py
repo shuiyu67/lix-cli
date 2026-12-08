@@ -9,8 +9,8 @@ import logging
 import threading
 from typing import Dict, List, Any, Optional
 from colorama import Fore, Style
-from xcli_core.tool_result import ToolResult, ErrorCode
-from xcli_core.verbose import vprint
+from lix_core.tool_result import ToolResult, ErrorCode
+from lix_core.verbose import vprint
 
 try:
     from mcp_client import McpClientManager
@@ -351,7 +351,7 @@ class UnifiedToolManager:
             from config import load_config
         except ImportError:
             try:
-                from xcli_core.config import load_config
+                from lix_core.config import load_config
             except ImportError:
                 return
 
@@ -437,7 +437,7 @@ class UnifiedToolManager:
             from config import load_config
         except ImportError:
             try:
-                from xcli_core.config import load_config
+                from lix_core.config import load_config
             except ImportError:
                 return
 

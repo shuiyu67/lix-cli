@@ -248,7 +248,7 @@ lix-cli/
 ├── launcher.py                 # 智能启动器
 ├── config.json.example         # 配置模板
 ├── easter_egg.py               # 彩蛋
-├── xcli_core/                  # 核心模块
+├── lix_core/                  # 核心模块
 │   ├── cli_core.py             # 主循环 + 提示词构建
 │   ├── cli_base.py             # 初始化 + 引擎/插件加载
 │   ├── cli_tools.py            # 工具调用执行

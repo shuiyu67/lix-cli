@@ -73,8 +73,8 @@ class FakeNoFcEngine:
 
 
 def _run(engine):
-    from xcli_core.cli_core import AICLI
-    from xcli_core.safety import get_safety, MODE_UNRESTRICTED
+    from lix_core.cli_core import AICLI
+    from lix_core.safety import get_safety, MODE_UNRESTRICTED
 
     cli = AICLI()
     cli.current_engine = engine
@@ -113,14 +113,14 @@ def test_no_fc_engine_does_not_receive_tools():
 
 
 def test_build_fc_tools_returns_none_for_unsupported_engine():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     cli = AICLI()
     cli.current_engine = FakeNoFcEngine()
     assert cli._build_fc_tools("帮我创建文件") is None
 
 
 def test_build_fc_tools_returns_list_for_supported_engine():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     cli = AICLI()
     cli.current_engine = FakeFcEngine()
     tools = cli._build_fc_tools("帮我创建 python 文件")

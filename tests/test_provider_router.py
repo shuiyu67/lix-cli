@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core.provider_router import (
+from lix_core.provider_router import (
     PROVIDER_PRESETS, list_providers, resolve_provider,
     convert_messages, convert_tools, provider_summary,
 )

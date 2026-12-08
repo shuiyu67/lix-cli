@@ -594,10 +594,10 @@ class TestSubAgent:
 # ══════════════════════════════════════
 
 class TestModelConnection:
-    """统一模型连接器（xcli_core/model_conn）冒烟"""
+    """统一模型连接器（lix_core/model_conn）冒烟"""
 
     def test_model_conn_loads(self):
-        import xcli_core.model_conn as mc
+        import lix_core.model_conn as mc
         cls = getattr(mc, "ModelConnection", None)
         assert cls is not None, "缺少 ModelConnection 类"
         inst = cls()
@@ -605,7 +605,7 @@ class TestModelConnection:
         assert hasattr(inst, "set_registry_model")
 
     def test_registry_api_present(self):
-        import xcli_core.model_registry as mr
+        import lix_core.model_registry as mr
         for fn in ("list_models", "get_model", "add_model",
                    "set_current", "remove_model"):
             assert callable(getattr(mr, fn, None)), f"注册表缺少 {fn}"
@@ -623,21 +623,21 @@ class TestCoreImports:
     """核心模块能否正常导入"""
 
     def test_import_config(self):
-        sys.path.insert(0, os.path.join(PROJECT_ROOT, "xcli_core"))
+        sys.path.insert(0, os.path.join(PROJECT_ROOT, "lix_core"))
         from config import load_config
         assert callable(load_config)
 
     def test_import_constants(self):
-        sys.path.insert(0, os.path.join(PROJECT_ROOT, "xcli_core"))
+        sys.path.insert(0, os.path.join(PROJECT_ROOT, "lix_core"))
         import constants
         assert hasattr(constants, "DEFAULT_MAX_HISTORY")
 
     def test_import_cli_base(self):
         sys.path.insert(0, PROJECT_ROOT)
-        sys.path.insert(0, os.path.join(PROJECT_ROOT, "xcli_core"))
+        sys.path.insert(0, os.path.join(PROJECT_ROOT, "lix_core"))
         # 只测试语法，不实例化（需要完整环境）
         spec = importlib.util.spec_from_file_location(
-            "cli_base", os.path.join(PROJECT_ROOT, "xcli_core", "cli_base.py")
+            "cli_base", os.path.join(PROJECT_ROOT, "lix_core", "cli_base.py")
         )
         mod = importlib.util.module_from_spec(spec)
         # 不执行，只检查语法

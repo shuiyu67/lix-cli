@@ -9,9 +9,9 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from xcli_core.model_conn import ModelConnection
-from xcli_core.cli_core import AICLI
-from xcli_core.safety import get_safety, MODE_UNRESTRICTED
+from lix_core.model_conn import ModelConnection
+from lix_core.cli_core import AICLI
+from lix_core.safety import get_safety, MODE_UNRESTRICTED
 
 
 def load_entry():

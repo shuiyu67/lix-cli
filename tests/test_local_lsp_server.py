@@ -12,7 +12,7 @@ import threading
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from xcli_core.local_lsp_server import (
+from lix_core.local_lsp_server import (
     LocalLspServer,
     path_to_uri,
     read_message,
@@ -155,7 +155,7 @@ class TestSemantic:
 class TestSubprocessIntegration:
     def test_full_handshake(self):
         proc = subprocess.Popen(
-            [sys.executable, "-m", "xcli_core.local_lsp_server"],
+            [sys.executable, "-m", "lix_core.local_lsp_server"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, cwd=PROJECT_ROOT, bufsize=0)
         try:

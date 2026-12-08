@@ -37,7 +37,7 @@ ERR_500 = {"error": {"message": "xunfei response error: sid: xxx msg: RequestPar
 @pytest.fixture
 def fc(tmp_path):
     """把 FC 缓存文件隔离到临时目录，避免污染真实运行时缓存"""
-    from xcli_core import fc_tools
+    from lix_core import fc_tools
 
     old_file, old_mem = fc_tools._FC_CACHE_FILE, fc_tools._fc_cache
     fc_tools._FC_CACHE_FILE = str(tmp_path / ".fc_support.json")
@@ -60,7 +60,7 @@ class FakeResp:
 
 def make_engine(model=MODEL):
     """不走 __init__（会读配置/连网），直接摆一个可用实例"""
-    import xcli_core.model_conn as oe
+    import lix_core.model_conn as oe
 
     eng = oe.ModelConnection.__new__(oe.ModelConnection)
     eng.name = "openai"
@@ -82,7 +82,7 @@ def make_engine(model=MODEL):
 @pytest.fixture
 def http(monkeypatch):
     """替换 openai_engine 里的 requests，记录每次请求体"""
-    import xcli_core.model_conn as oe
+    import lix_core.model_conn as oe
 
     calls = []
 
@@ -219,18 +219,18 @@ def _read(*parts):
 
 class TestStartupSlim:
     def test_no_21_line_help_dump(self):
-        src = _read("xcli_core", "cli_core.py")
+        src = _read("lix_core", "cli_core.py")
         run_body = src.split("    def run(self):", 1)[1].split("    def _get_code_editor_plugin", 1)[0]
         assert run_body.count("输入 '/") == 0, "启动不该再逐条打印命令说明"
         assert "/help 全部命令" in run_body
 
     def test_logo_is_opt_in(self):
-        src = _read("xcli_core", "cli_core.py")
+        src = _read("lix_core", "cli_core.py")
         assert "'--logo' in sys.argv" in src
         assert "--banner" in src
 
     def test_quick_commands_moved_into_help(self):
-        from xcli_core import cli_display
+        from lix_core import cli_display
 
         names = [n for n in dir(cli_display) if n.endswith("Mixin")]
         assert names, "cli_display 里应有 Mixin 类"
@@ -246,12 +246,12 @@ class TestStartupSlim:
         assert 18 <= len(out.strip().splitlines()) <= 34
 
     def test_diff_mode_remembered(self):
-        src = _read("xcli_core", "cli_core.py")
+        src = _read("lix_core", "cli_core.py")
         assert "set_system_config('diff_popup_mode'" in src
         assert "if saved is not None:" in src, "存过就不该再问第二次"
 
     def test_new_commands_registered(self):
-        src = _read("xcli_core", "cli_core.py")
+        src = _read("lix_core", "cli_core.py")
         assert "user_input.startswith('/diff')" in src
         assert "user_input.startswith('/fc')" in src
 
@@ -262,7 +262,7 @@ class TestStartupSlim:
 
 class TestVerboseGate:
     def test_loading_chatter_is_gated(self):
-        base_src = _read("xcli_core", "cli_base.py")
+        base_src = _read("lix_core", "cli_base.py")
         utm_src = _read("unified_tool_manager.py")
         assert 'vprint(f"{Fore.GREEN}已注册插件命令' in base_src
         assert 'vprint(f"{Fore.GREEN}已加载模型' in base_src
@@ -277,7 +277,7 @@ class TestVerboseGate:
         (["ai_cli.py"], "0", False),
     ])
     def test_is_verbose(self, monkeypatch, argv, env, expected):
-        from xcli_core import verbose as vb
+        from lix_core import verbose as vb
 
         monkeypatch.setattr(sys, "argv", argv)
         if env is None:
@@ -287,7 +287,7 @@ class TestVerboseGate:
         assert vb.is_verbose() is expected
 
     def test_vprint_silent_by_default(self, monkeypatch, capsys):
-        from xcli_core import verbose as vb
+        from lix_core import verbose as vb
 
         monkeypatch.setattr(sys, "argv", ["ai_cli.py"])
         monkeypatch.delenv("XCLI_VERBOSE", raising=False)

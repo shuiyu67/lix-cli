@@ -305,7 +305,7 @@ class LiuginSkill(Skill):
         """把插件内部的 ToolResult / str 归一成 SkillResult。"""
         if isinstance(result, SkillResult):
             return result
-        # ToolResult（duck typing，避免 skills 包反向依赖 xcli_core）
+        # ToolResult（duck typing，避免 skills 包反向依赖 lix_core）
         if hasattr(result, 'success') and hasattr(result, 'error_message'):
             if result.success:
                 return SkillResult(success=True, message=str(getattr(result, 'data', '') or ''))

@@ -1,7 +1,7 @@
 """Crush 夺舍 glue —— 一条命令拉起「Crush TUI + lix 代理 + lix MCP 工具」
 
-  python -m xcli_core.crush_glue            # 起代理(线程) → 写 crush.json → 拉起 Crush
-  python -m xcli_core.crush_glue --port 8790
+  python -m lix_core.crush_glue            # 起代理(线程) → 写 crush.json → 拉起 Crush
+  python -m lix_core.crush_glue --port 8790
 
 自动写入（Windows: %LOCALAPPDATA%/crush/crush.json）：
   providers.lix  = openai-compat → http://127.0.0.1:<port>/v1（模型 = 已配置模型）
@@ -19,8 +19,8 @@ import threading
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core import model_registry  # noqa: E402
-from xcli_core.openai_proxy import serve as serve_proxy, PORT_DEFAULT  # noqa: E402
+from lix_core import model_registry  # noqa: E402
+from lix_core.openai_proxy import serve as serve_proxy, PORT_DEFAULT  # noqa: E402
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

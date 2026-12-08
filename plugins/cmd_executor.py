@@ -10,7 +10,7 @@ import sys
 
 # 添加项目根目录到 path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from xcli_core.tool_result import ToolResult, ErrorCode
+from lix_core.tool_result import ToolResult, ErrorCode
 from skills.base import LiuginSkill, SkillResult
 
 

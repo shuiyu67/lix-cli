@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from xcli_core.session import SessionManager, _make_session_id
+from lix_core.session import SessionManager, _make_session_id
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_compat_old_chat_format(tmp_history):
 
 # ── 与 CLI 集成（用 stub 复用 HistoryMixin 的会话方法） ──
 
-from xcli_core.cli_history import HistoryMixin as HistoryMixinStubBase
+from lix_core.cli_history import HistoryMixin as HistoryMixinStubBase
 
 
 class _Stub(HistoryMixinStubBase):

@@ -16,7 +16,7 @@
 其 name 取 model 值（空则 "default"）。
 """
 
-from xcli_core.config import load_config, save_config
+from lix_core.config import load_config, save_config
 
 # ── 模型能力/限额字段（添加模型时必须由用户输入；旧条目自动补默认）──
 

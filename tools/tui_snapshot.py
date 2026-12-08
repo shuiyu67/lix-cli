@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rich.text import Text
-from xcli_core.rich_tui import RichTUI, SNAP_DIR
+from lix_core.rich_tui import RichTUI, SNAP_DIR
 
 
 def main():

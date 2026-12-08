@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from xcli_core.safety import (
+from lix_core.safety import (
     get_safety,
     plan_is_write_operation,
 )
@@ -136,7 +136,7 @@ def test_normal_mode_does_not_plan_block():
 # ── system prompt 注入 ──
 
 def test_build_system_prompt_injects_plan():
-    from xcli_core.cli_core import AICLI, PLAN_MODE_SYSTEM_APPEND
+    from lix_core.cli_core import AICLI, PLAN_MODE_SYSTEM_APPEND
     fake = types.SimpleNamespace(
         plan_mode=True,
         liugin_manager=types.SimpleNamespace(tools=[]),
@@ -149,7 +149,7 @@ def test_build_system_prompt_injects_plan():
 
 
 def test_build_system_prompt_no_plan_when_off():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake = types.SimpleNamespace(
         plan_mode=False,
         liugin_manager=types.SimpleNamespace(tools=[]),
@@ -174,7 +174,7 @@ def _fake_for_plan():
 
 
 def test_handle_plan_command_enters_mode_with_task():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake, calls = _fake_for_plan()
     AICLI.handle_plan_command(fake, "重构缓存模块")
     assert fake.plan_mode is True
@@ -184,7 +184,7 @@ def test_handle_plan_command_enters_mode_with_task():
 
 
 def test_handle_plan_command_enters_mode_without_task():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake, calls = _fake_for_plan()
     AICLI.handle_plan_command(fake, "")
     assert fake.plan_mode is True
@@ -192,7 +192,7 @@ def test_handle_plan_command_enters_mode_without_task():
 
 
 def test_handle_plan_command_off_exits():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake, calls = _fake_for_plan()
     fake.plan_mode = True
     AICLI.handle_plan_command(fake, "off")
@@ -201,7 +201,7 @@ def test_handle_plan_command_off_exits():
 
 
 def test_handle_build_command_executes_plan():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake, calls = _fake_for_plan()
     fake.plan_mode = True
     fake.current_plan = "## 实施计划\n1. 改 a.py\n2. 改 b.py"
@@ -213,7 +213,7 @@ def test_handle_build_command_executes_plan():
 
 
 def test_handle_build_command_no_plan_warns():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake, calls = _fake_for_plan()
     fake.plan_mode = False
     fake.current_plan = ""
@@ -222,7 +222,7 @@ def test_handle_build_command_no_plan_warns():
 
 
 def test_sync_current_plan_captures_last_assistant():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake = types.SimpleNamespace(
         plan_mode=True,
         current_plan="",
@@ -238,7 +238,7 @@ def test_sync_current_plan_captures_last_assistant():
 
 
 def test_sync_current_plan_noop_when_not_plan():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     fake = types.SimpleNamespace(
         plan_mode=False,
         current_plan="unchanged",

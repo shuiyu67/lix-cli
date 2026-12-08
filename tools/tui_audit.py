@@ -71,7 +71,7 @@ def wrap_actions(app):
 
 
 async def main():
-    from xcli_core.tui import LixTUI
+    from lix_core.tui import LixTUI
     app = LixTUI(FakeCli())
     wrap_actions(app)
     problems = []
@@ -186,7 +186,7 @@ async def main():
                 problems.append(f"[状态卡死] 命令 {cmd}: leader_pending 卡 True")
 
         # ── 面板专项：↑↓ 滚动跟随 + 二次打开（覆盖层 API）──
-        from xcli_core.tui import CommandPalette
+        from lix_core.tui import CommandPalette
         for rnd in (1, 2):
             await pilot.press('ctrl+p')
             await pilot.pause(0.3)

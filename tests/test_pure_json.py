@@ -25,7 +25,7 @@ if PROJECT_ROOT not in sys.path:
 
 @pytest.fixture
 def cli():
-    from xcli_core.cli_core import AICLI
+    from lix_core.cli_core import AICLI
     return AICLI()
 
 
@@ -65,7 +65,7 @@ class TestParseRobustness:
 class TestEngineToolsNone:
     def test_openai_engine_no_tools_sent(self, monkeypatch):
         import types
-        import xcli_core.model_conn as oe
+        import lix_core.model_conn as oe
 
         calls = []
 
@@ -132,8 +132,8 @@ class TestEndToEndDispatch:
 
         （纯 FC 只改了提示词与追问文案；执行路径保持一致，避免破坏未声明 FC 的模型。）
         """
-        from xcli_core.cli_core import AICLI
-        from xcli_core.safety import get_safety, MODE_UNRESTRICTED
+        from lix_core.cli_core import AICLI
+        from lix_core.safety import get_safety, MODE_UNRESTRICTED
 
         cli = AICLI()
         engine = FakeEngine()
