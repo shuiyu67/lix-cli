@@ -426,7 +426,7 @@ class TestDataFlow:
 
     # ── 真实项目扫描发现的回归 (元组解包 / for-else) ──
     def test_tuple_unpack_no_undefined(self, pd):
-        """a, b = ... 解包赋值不得误报 E002 (xiaoli_chat.py RoPE 场景)"""
+        """a, b = ... 解包赋值不得误报 E002 (lix_chat.py RoPE 场景)"""
         src = ("def f(x):\n"
                "    r, i = x.float().unbind(-1)\n"
                "    return r * i\n")

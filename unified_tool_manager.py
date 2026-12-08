@@ -267,7 +267,7 @@ class UnifiedToolManager:
 
     def _get_enabled_plugins(self, plugins_dir: str) -> Optional[List[str]]:
         """获取启用的插件列表"""
-        enabled_env = os.environ.get("XIAOLI_ENABLED_PLUGINS")
+        enabled_env = os.environ.get("LIX_ENABLED_PLUGINS")
         if enabled_env is not None:
             if enabled_env == "":
                 return []

@@ -14,7 +14,7 @@ class LiuginManager:
     def get_enabled_liugins(self):
         """获取启用的插件列表"""
         # 检查环境变量中是否有启用的插件列表
-        enabled_liugins_env = os.environ.get("XIAOLI_ENABLED_PLUGINS")
+        enabled_liugins_env = os.environ.get("LIX_ENABLED_PLUGINS")
         if enabled_liugins_env is not None:
             # 特殊处理：空字符串表示不启用任何插件
             if enabled_liugins_env == "":

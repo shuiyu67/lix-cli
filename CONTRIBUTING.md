@@ -22,7 +22,7 @@
 ```bash
 # 1. Fork 并克隆
 git clone https://gitee.com/你的用户名/xiaoli-cli.git
-cd xiaoli-cli
+cd lix-cli
 
 # 2. 创建特性分支
 git checkout -b feat/你的功能名

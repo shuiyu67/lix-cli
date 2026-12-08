@@ -52,7 +52,7 @@ Lix CLI 是一款基于 Python 的智能编程助手，集成了代码编辑、�
 
 ```bash
 git clone https://gitee.com/shuiyu1123/xiaoli-cli.git
-cd xiaoli-cli
+cd lix-cli
 pip install -r requirements.txt
 ```
 
@@ -102,7 +102,7 @@ launcher.exe
 
 ## 插件列表 (19 个)
 
-> 更多社区插件请访问 [xiaoli-cli-plugins](https://gitee.com/shuiyu1123/xiaoli-cli-plugins)，使用 `/plugin install <插件码>` 一键安装。
+> 更多社区插件请访问 [lix-cli-plugins](https://gitee.com/shuiyu1123/xiaoli-cli-plugins)，使用 `/plugin install <插件码>` 一键安装。
 
 ### 核心生产力
 
@@ -243,7 +243,7 @@ python ai_cli.py --cli     # CLI 备用入口
 ## 项目结构
 
 ```
-xiaoli-cli/
+lix-cli/
 ├── ai_cli.py                   # 主入口
 ├── launcher.py                 # 智能启动器
 ├── config.json.example         # 配置模板

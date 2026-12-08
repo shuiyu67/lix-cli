@@ -71,8 +71,8 @@ def wrap_actions(app):
 
 
 async def main():
-    from xcli_core.tui import XiaoliTUI
-    app = XiaoliTUI(FakeCli())
+    from xcli_core.tui import LixTUI
+    app = LixTUI(FakeCli())
     wrap_actions(app)
     problems = []
 

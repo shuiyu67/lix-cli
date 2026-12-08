@@ -66,7 +66,7 @@ class PluginMarketMixin:
                 data = None
                 # 尝试直接获取
                 try:
-                    req = Request(url, headers={"User-Agent": "xiaoli-cli/1.0"})
+                    req = Request(url, headers={"User-Agent": "lix-cli/1.0"})
                     resp = urlopen(req, timeout=10)
                     data = resp.read()
                 except Exception:
@@ -85,7 +85,7 @@ class PluginMarketMixin:
                         token = os.environ.get("GITEE_TOKEN", "")
                         if token:
                             api_url += f"&access_token={token}"
-                        req = Request(api_url, headers={"User-Agent": "xiaoli-cli/1.0"})
+                        req = Request(api_url, headers={"User-Agent": "lix-cli/1.0"})
                         resp = urlopen(req, timeout=10)
                         json_data = json.loads(resp.read())
                         if "content" in json_data:
@@ -216,7 +216,7 @@ class PluginMarketMixin:
         last_err = ""
         for try_url in urls_to_try:
             try:
-                req = Request(try_url, headers={"User-Agent": "xiaoli-cli/1.0"})
+                req = Request(try_url, headers={"User-Agent": "lix-cli/1.0"})
                 resp = urlopen(req, timeout=30)
                 data = resp.read()
 
@@ -624,7 +624,7 @@ class PluginMarketMixin:
         print(f"{Fore.CYAN}📡 正在同步插件源: {url}{Style.RESET_ALL}")
 
         try:
-            req = Request(url, headers={"User-Agent": "xiaoli-cli/1.0"})
+            req = Request(url, headers={"User-Agent": "lix-cli/1.0"})
             resp = urlopen(req, timeout=15)
             remote = json.loads(resp.read().decode('utf-8'))
         except Exception as e:

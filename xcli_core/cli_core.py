@@ -1114,8 +1114,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         # 非交互静默初始化 diff 模式（TUI 启动不弹问题；用 /diff 可改）
         self._ask_diff_popup_mode(interactive=False)
         if TEXTUAL_AVAILABLE:
-            from .tui import XiaoliTUI
-            app = XiaoliTUI(self)
+            from .tui import LixTUI
+            app = LixTUI(self)
             app.run()
             return
         # 回退 rich 面板 TUI（textual 不可用时）

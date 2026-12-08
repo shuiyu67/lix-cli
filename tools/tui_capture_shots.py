@@ -33,7 +33,7 @@ class FakeCli:
         pass
 
 
-from xcli_core.tui import XiaoliTUI  # noqa: E402
+from xcli_core.tui import LixTUI  # noqa: E402
 
 
 def shot(app, name):
@@ -59,7 +59,7 @@ def shot(app, name):
 
 
 async def main():
-    app = XiaoliTUI(FakeCli())
+    app = LixTUI(FakeCli())
     async with app.run_test(size=(120, 38)) as pilot:
         await pilot.pause(0.6)
         shot(app, "tui_v_home.svg")

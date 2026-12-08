@@ -1298,7 +1298,7 @@ if TEXTUAL_AVAILABLE:
     #  TUI 主应用
     # ═══════════════════════════════════════════════════
 
-    class XiaoliTUI(App):
+    class LixTUI(App):
         """Lix TUI（opencode 高仿版）：左 session 侧栏 + role 标记消息流 + 底部 composer"""
         CSS = _TUI_CSS
         TITLE = " Lix CLI"
@@ -3701,7 +3701,7 @@ if TEXTUAL_AVAILABLE:
         def _log_cmd(self):
             import os as _os
             p = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                              "xiaoli_cli.log")
+                              "lix_cli.log")
             exists = _os.path.exists(p)
             size = f"{_os.path.getsize(p) / 1024:.0f} KB" if exists else "-"
             self._add_renderable(self._card("日志", [
@@ -4410,7 +4410,7 @@ if TEXTUAL_AVAILABLE:
 
 else:
     # Textual 不可用时的占位类
-    class XiaoliTUI:
+    class LixTUI:
         """Textual 未安装时的占位类"""
         def __init__(self, *args, **kwargs):
             pass

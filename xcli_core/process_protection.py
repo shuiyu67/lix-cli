@@ -26,7 +26,7 @@ PLATFORM = (
 class ProcessProtection:
     """跨平台进程保护器"""
 
-    def __init__(self, app_name: str = "xiaoli-cli"):
+    def __init__(self, app_name: str = "lix-cli"):
         self.app_name = app_name
         self._lock_file_path: Optional[str] = None
         self._lock_fd = None
@@ -626,7 +626,7 @@ if __name__ == "__main__":
     print(f"PID: {os.getpid()}")
     print()
 
-    prot = ProcessProtection("xiaoli-cli-test")
+    prot = ProcessProtection("lix-cli-test")
 
     # 测试单实例
     is_first = prot.acquire_single_instance()

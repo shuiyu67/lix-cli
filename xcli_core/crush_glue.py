@@ -1,11 +1,11 @@
-"""Crush 夺舍 glue —— 一条命令拉起「Crush TUI + xiaoli 代理 + xiaoli MCP 工具」
+"""Crush 夺舍 glue —— 一条命令拉起「Crush TUI + lix 代理 + lix MCP 工具」
 
   python -m xcli_core.crush_glue            # 起代理(线程) → 写 crush.json → 拉起 Crush
   python -m xcli_core.crush_glue --port 8790
 
 自动写入（Windows: %LOCALAPPDATA%/crush/crush.json）：
-  providers.xiaoli  = openai-compat → http://127.0.0.1:<port>/v1（模型 = 已配置模型）
-  mcp.xiaoli        = stdio → python mcp_server.py（py_detect 等 25 工具）
+  providers.lix  = openai-compat → http://127.0.0.1:<port>/v1（模型 = 已配置模型）
+  mcp.lix        = stdio → python mcp_server.py（py_detect 等 25 工具）
 """
 
 import argparse
@@ -34,7 +34,7 @@ def crush_config_path():
 
 
 def write_crush_config(port):
-    """写 crush.json：xiaoli 模型 provider + xiaoli MCP 工具（幂等合并）"""
+    """写 crush.json：lix 模型 provider + lix MCP 工具（幂等合并）"""
     path = crush_config_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
@@ -46,15 +46,15 @@ def write_crush_config(port):
     model_registry.migrate_legacy()
     _entries, _cur = model_registry.list_models()
     models = [{"id": m.get("name"), "name": m.get("name")} for m in _entries]
-    cfg.setdefault("providers", {})["xiaoli"] = {
+    cfg.setdefault("providers", {})["lix"] = {
         "type": "openai-compat",
-        "name": "Lix xiaoli",
+        "name": "Lix lix",
         "base_url": f"http://127.0.0.1:{port}/v1",
-        "api_key": "xiaoli-local",
+        "api_key": "lix-local",
         "models": models,
     }
     py = sys.executable or "python"
-    cfg.setdefault("mcp", {})["xiaoli"] = {
+    cfg.setdefault("mcp", {})["lix"] = {
         "type": "stdio",
         "command": py,
         "args": [os.path.join(PROJECT_ROOT, "mcp_server.py")],
@@ -85,21 +85,21 @@ def launch(port=PORT_DEFAULT):
 
     path, models = write_crush_config(port)
     names = [m["id"] for m in models]
-    print(f"[xiaoli] 代理: http://127.0.0.1:{port}/v1  模型: {names or '无（先 /model add）'}")
-    print(f"[xiaoli] crush 配置已写入: {path}")
+    print(f"[lix] 代理: http://127.0.0.1:{port}/v1  模型: {names or '无（先 /model add）'}")
+    print(f"[lix] crush 配置已写入: {path}")
 
     crush = find_crush()
     if not crush:
-        print("[xiaoli] 找不到 crush 可执行（winget install charmbracelet.crush 或 "
+        print("[lix] 找不到 crush 可执行（winget install charmbracelet.crush 或 "
               "npm install -g @charmland/crush）。配置已就绪，装好后直接运行 crush 即可。")
         return 2
-    print(f"[xiaoli] 启动 Crush: {crush}")
+    print(f"[lix] 启动 Crush: {crush}")
     os.chdir(PROJECT_ROOT)
     os.execv(crush, [crush] + sys.argv[1:] if os.name != "nt" else [crush])
 
 
 def main():
-    ap = argparse.ArgumentParser(description="xiaoli × Crush 夺舍启动器")
+    ap = argparse.ArgumentParser(description="lix × Crush 夺舍启动器")
     ap.add_argument("--port", type=int, default=PORT_DEFAULT)
     args, extra = ap.parse_known_args()
     sys.argv = [sys.argv[0]] + extra

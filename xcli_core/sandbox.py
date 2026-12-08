@@ -196,5 +196,5 @@ sys.stdout.write(json.dumps(result_data, ensure_ascii=False))
 ''')
 
 
-_sandbox_work_dir = _tempfile.mkdtemp(prefix='xiaoli_sandbox_')
+_sandbox_work_dir = _tempfile.mkdtemp(prefix='lix_sandbox_')
 _sandbox_checker = _SandboxASTChecker()

@@ -28,7 +28,7 @@
 
 ```bash
 git clone https://gitee.com/shuiyu1123/xiaoli-cli.git
-cd xiaoli-cli
+cd lix-cli
 pip install -r requirements.txt
 python ai_cli.py
 ```

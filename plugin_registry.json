@@ -27,7 +27,7 @@
     },
     "onebot": {
       "name": "OneBot v11 QQ 机器人",
-      "description": "让 xiaoli-cli 成为 QQ 机器人，连接 go-cqhttp/Lagrange/LLOneBot 等 OneBot 实现",
+      "description": "让 lix-cli 成为 QQ 机器人，连接 go-cqhttp/Lagrange/LLOneBot 等 OneBot 实现",
       "author": "xiaoli-cli-plugins",
       "version": "1.0.0",
       "file": "onebot.py",
@@ -74,7 +74,7 @@
     },
     "operit_translate": {
       "name": "Operit TS→PY 转换器",
-      "description": "把 Operit 市场 .ts 插件翻译成 xiaoli-cli 可用的 .py 插件",
+      "description": "把 Operit 市场 .ts 插件翻译成 lix-cli 可用的 .py 插件",
       "author": "xiaoli-cli-plugins",
       "version": "1.0.0",
       "file": "operit_translate.py",

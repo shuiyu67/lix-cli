@@ -21,7 +21,7 @@ from xcli_core.local_lsp_server import (
 )
 
 SRC = "import math\ndef add(a, b):\n    return a + b\n\nresult = add(1, 2)\nprint(result)\n"
-URI = "file:///C:/Users/Administrator/Desktop/xiaoli-cli/_test_tmp.py"
+URI = "file:///C:/Users/Administrator/Desktop/lix-cli/_test_tmp.py"
 
 
 # ── 分帧传输层 ──

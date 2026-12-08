@@ -787,7 +787,7 @@ else:
         """根据平台弹出新终端窗口"""
         # 写入临时显示脚本
         try:
-            script_fd, script_path = tempfile.mkstemp(suffix='.py', prefix='xiaoli_diff_')
+            script_fd, script_path = tempfile.mkstemp(suffix='.py', prefix='lix_diff_')
             with os.fdopen(script_fd, 'w', encoding='utf-8') as f:
                 # 写入显示内容到脚本
                 escaped = display_text.replace('\\', '\\\\').replace("'", "\\'")

@@ -86,7 +86,7 @@ except ImportError:  # 被当作顶层模块单独导入时
         def _is_verbose():
             return False
 
-_file_handler = logging.FileHandler('xiaoli_cli.log', encoding='utf-8')
+_file_handler = logging.FileHandler('lix_cli.log', encoding='utf-8')
 _file_handler.setLevel(logging.INFO)
 _console_handler = logging.StreamHandler()
 _console_handler.setLevel(logging.INFO if _is_verbose() else logging.WARNING)

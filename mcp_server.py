@@ -12,9 +12,9 @@ Lix MCP Stdio Server
 Claude Desktop 配置示例:
     {
       "mcpServers": {
-        "xiaoli": {
+        "lix": {
           "command": "python",
-          "args": ["/path/to/xiaoli-cli/mcp_server.py"]
+          "args": ["/path/to/lix-cli/mcp_server.py"]
         }
       }
     }
@@ -34,10 +34,10 @@ if SCRIPT_DIR not in sys.path:
 # 日志输出到 stderr，不干扰 stdout 上的 JSON-RPC 通信
 logging.basicConfig(
     level=logging.INFO,
-    format="[xiaoli-mcp] %(message)s",
+    format="[lix-mcp] %(message)s",
     stream=sys.stderr,
 )
-logger = logging.getLogger("xiaoli-mcp")
+logger = logging.getLogger("lix-mcp")
 
 
 def main():

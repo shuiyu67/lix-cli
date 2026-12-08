@@ -6,7 +6,7 @@
 架构:
   - 语义引擎: jedi (纯 Python, 已在环境) — 补全/跳转/引用/悬停/签名
   - 诊断引擎: plugins/py_detect (ast 规则引擎, 中文诊断)
-  - 协议: LSP over stdio (Content-Length 分帧), 与 xiaoli 的 lsp_client.py 完全兼容
+  - 协议: LSP over stdio (Content-Length 分帧), 与 lix 的 lsp_client.py 完全兼容
 
 特性:
   - 零网络请求, 不依赖任何外部安装 (无需 pip install pylsp)

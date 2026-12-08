@@ -1,7 +1,7 @@
 """
 v8.0 真·全屏 TUI（textual）无头自验 + 截图
 ==========================================
-用 textual 的 App.run_test() + Pilot 无头驱动真实 XiaoliTUI：
+用 textual 的 App.run_test() + Pilot 无头驱动真实 LixTUI：
 - 断言 DOM 结构（滚动聊天区 / 底部输入框 / 侧栏 / 状态栏）
 - 模拟输入并发送一轮对话，驱动 cli.tui_output_callback 渲染气泡
 - 断言渲染结果，导出 SVG 截图到 .tui_snapshots/real_demo.svg
@@ -13,7 +13,7 @@ import asyncio
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from xcli_core.tui import XiaoliTUI, TEXTUAL_AVAILABLE
+from xcli_core.tui import LixTUI, TEXTUAL_AVAILABLE
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".tui_snapshots")
 
@@ -105,7 +105,7 @@ async def _svg_to_png(svg_path, png_path, width=1280, height=720):
 
 
 async def run():
-    app = XiaoliTUI(_MockCLI())
+    app = LixTUI(_MockCLI())
     async with app.run_test(size=(120, 64)) as pilot:
         await pilot.pause()
 

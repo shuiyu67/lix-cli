@@ -612,7 +612,7 @@ class Launcher:
 
         env = os.environ.copy()
         if self.enabled_plugins is not None:
-            env['XIAOLI_ENABLED_PLUGINS'] = ','.join(self.enabled_plugins)
+            env['LIX_ENABLED_PLUGINS'] = ','.join(self.enabled_plugins)
 
         # argv 原样透传（--cli / --logo / --no-tui 等照常生效）
         args = [self.python_exe, str(self.main_program)] + sys.argv[1:]
@@ -709,20 +709,18 @@ def run_wizard_app(launcher):
     BG, PANEL, BORDER = "#121212", "#1c1c1c", "#272727"
     TEXT, DIM, ORANGE = "#d4d4d4", "#6b6b6b", "#d98d5f"
 
-    # 5×7 像素字模（与主 TUI 同款 xiaoli logo）
+    # 5×7 像素字模（与主 TUI 同款 lix logo）
     LOGO_FONT = {
-        'x': [".....", ".....", "X...X", ".X.X.", "..X..", ".X.X.", "X...X"],
-        'i': [".X...", ".....", ".X...", ".X...", ".X...", ".X...", ".X..."],
-        'a': [".....", ".....", ".XXX.", "....X", ".XXXX", "X...X", ".XXXX"],
-        'o': [".....", ".....", ".XXX.", "X...X", "X...X", "X...X", ".XXX."],
         'l': ["..X..", "..X..", "..X..", "..X..", "..X..", "..X..", ".XXX."],
+        'i': [".X...", ".....", ".X...", ".X...", ".X...", ".X...", ".X..."],
+        'x': [".....", ".....", "X...X", ".X.X.", "..X..", ".X.X.", "X...X"],
     }
 
     def logo_rows():
         rows = []
         for r in range(7):
             line = ""
-            for j, ch in enumerate("xiaoli"):
+            for j, ch in enumerate("lix"):
                 if j:
                     line += " "
                 line += "".join("█" if cell == "X" else " " for cell in LOGO_FONT[ch][r])

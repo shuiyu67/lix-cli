@@ -181,7 +181,7 @@ import dbus
 bus = dbus.SessionBus()
 notify_obj = bus.get_object('org.freedesktop.Notifications', '/org/freedesktop/Notifications')
 notify_iface = dbus.Interface(notify_obj, 'org.freedesktop.Notifications')
-notify_iface.Notify('xiaoli-cli', 0, 'dialog-information', '{title}', '{message}', [], {{}}, 3000)
+notify_iface.Notify('lix-cli', 0, 'dialog-information', '{title}', '{message}', [], {{}}, 3000)
 '''
             subprocess.run(
                 [sys.executable, "-c", dbus_script],

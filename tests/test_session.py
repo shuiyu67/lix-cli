@@ -14,7 +14,7 @@ from xcli_core.session import SessionManager, _make_session_id
 
 @pytest.fixture
 def tmp_history():
-    d = tempfile.mkdtemp(prefix="xiaoli_sess_")
+    d = tempfile.mkdtemp(prefix="lix_sess_")
     yield d
     shutil.rmtree(d, ignore_errors=True)
 

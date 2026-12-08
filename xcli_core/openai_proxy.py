@@ -43,7 +43,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             model_registry.migrate_legacy()
             models, _cur = model_registry.list_models()
             data = [
-                {"id": m.get("name"), "object": "model", "owned_by": "xiaoli/openai",
+                {"id": m.get("name"), "object": "model", "owned_by": "lix/openai",
                  "created": 0}
                 for m in models
             ]
@@ -103,7 +103,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         # 非流式：补齐 OpenAI 对象字段
         if isinstance(result, dict):
-            result.setdefault("id", "chatcmpl-xiaoli")
+            result.setdefault("id", "chatcmpl-lix")
             result.setdefault("object", "chat.completion")
             result.setdefault("model", model_name)
             result.setdefault("created", 0)
@@ -114,7 +114,7 @@ def serve(port=PORT_DEFAULT):
     model_registry.migrate_legacy()
     models, _cur = model_registry.list_models()
     server = ThreadingHTTPServer(("127.0.0.1", port), ProxyHandler)
-    print(f"[xiaoli-proxy] OpenAI 兼容代理: http://127.0.0.1:{port}/v1  "
+    print(f"[lix-proxy] OpenAI 兼容代理: http://127.0.0.1:{port}/v1  "
           f"(已配置模型: {[m.get('name') for m in models] or '无'})", file=sys.stderr)
     try:
         server.serve_forever()
@@ -125,7 +125,7 @@ def serve(port=PORT_DEFAULT):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="xiaoli OpenAI 兼容代理")
+    ap = argparse.ArgumentParser(description="lix OpenAI 兼容代理")
     ap.add_argument("--port", type=int, default=PORT_DEFAULT)
     args = ap.parse_args()
     serve(args.port)

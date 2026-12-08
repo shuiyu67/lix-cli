@@ -34,7 +34,7 @@ def _make_convo(n):
 
 def test_prepare_keeps_tool_json_full():
     """工具调用 JSON 不应被 200 字截断，应完整保留。"""
-    mm = MemoryManager(project_dir="C:/tmp/xiaoli_test_mm")
+    mm = MemoryManager(project_dir="C:/tmp/lix_test_mm")
     tool_json = ('{"action": "use_tool", "tool": "code_editor", '
                  '"args": "edit C:/repo/main.py old_block <<<>>> new_block"}')
     msg = _Msg("assistant", "我先调用工具：\n" + tool_json)
@@ -45,7 +45,7 @@ def test_prepare_keeps_tool_json_full():
 
 def test_prepare_keeps_code_fence_when_long():
     """超长内容但含代码块时，应保留代码块而非简单前 1500 字截断。"""
-    mm = MemoryManager(project_dir="C:/tmp/xiaoli_test_mm")
+    mm = MemoryManager(project_dir="C:/tmp/lix_test_mm")
     long_prose = "p" * 3000
     code = "```python\ndef add(a, b):\n    return a + b\n```"
     msg = _Msg("assistant", long_prose + "\n" + code)
@@ -56,7 +56,7 @@ def test_prepare_keeps_code_fence_when_long():
 
 def test_compress_uses_current_engine_and_keeps_recent():
     """压缩调用当前引擎，并保留最近 keep_recent 条。"""
-    mm = MemoryManager(project_dir="C:/tmp/xiaoli_test_mm")
+    mm = MemoryManager(project_dir="C:/tmp/lix_test_mm")
     eng = FakeEngine()
     conv = _make_convo(30)  # 30 条 > keep_recent(12)
     result = mm.compress_context(conv, engine=eng)
@@ -71,7 +71,7 @@ def test_compress_uses_current_engine_and_keeps_recent():
 
 def test_no_double_compaction_on_growth():
     """历史摘要标记不会被二次摘要；真正新增的消息才会产生新摘要。"""
-    mm = MemoryManager(project_dir="C:/tmp/xiaoli_test_mm")
+    mm = MemoryManager(project_dir="C:/tmp/lix_test_mm")
     eng = FakeEngine()
     conv = _make_convo(30)
     r1 = mm.compress_context(conv, engine=eng)
@@ -95,7 +95,7 @@ def test_no_double_compaction_on_growth():
 
 def test_keep_recent_configurable():
     """keep_recent 可通过参数覆盖。"""
-    mm = MemoryManager(project_dir="C:/tmp/xiaoli_test_mm")
+    mm = MemoryManager(project_dir="C:/tmp/lix_test_mm")
     eng = FakeEngine()
     conv = _make_convo(20)
     result = mm.compress_context(conv, engine=eng, keep_recent=5)
