@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-8.1.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-113%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-454%20passed-brightgreen" alt="tests">
 </p>
 
 ---

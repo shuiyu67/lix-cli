@@ -6,6 +6,38 @@
 
 ## 未发布 — TUI 对齐 iFlow CLI & Diff 显示进 TUI
 
+### 全面更名 Lix CLI（模块名 / 目录 / 入口）
+
+- **Python 包 `xcli_core` → `lix_core`**：143 处引用（源码、测试、工具脚本、文档）同步替换
+- **仓库目录 `xiaoli-cli` → `lix-cli`**：`chat_history/projects/index.json` 的工作区 slug 按新路径重算，
+  旧历史库目录一并迁移（29 个会话实测无丢失）
+- **类 `XiaoliTUI` → `LixTUI`**
+- **环境变量 `XIAOLI_ENABLED_PLUGINS` → `LIX_ENABLED_PLUGINS`**（⚠️ 破坏性：外部脚本若手动设过旧变量需改名，
+  程序内部的启动器与插件加载器已同步）
+- 日志文件 `xiaoli_cli.log` → `lix_cli.log`；临时文件前缀 `xiaoli_diff_` / `xiaoli_sandbox_` → `lix_*`；
+  MCP 服务名与 logger `xiaoli-mcp` → `lix-mcp`；启动器像素 logo 由 `xiaoli` 改为 `lix`
+- **刻意保留**：Gitee 仓库地址（`xiaoli-cli` / `xiaoli-cli-plugins`，仓库未改名，改了链接即 404）、
+  旧配置目录名 `Xiaoli Pro-CLI 3` / `xiaoli-pro-cli-3`（`platform_utils` 的自动迁移逻辑依赖它）、
+  本文件的历史条目（历史即历史，不追改）
+
+### 移除 WebUI 前端
+
+- 删除 `webui_server.py`（469 行）与 `webui.html`（438 行），共 -907 行
+- 连带清掉 `constants.WEB_SERVER_DEFAULT_PORT` 死常量
+- **保留** `websocket_server.py` / `clawli_server.py`：那是 Clawli 安卓客户端通道，与 WebUI 无关，
+  `send_images` 插件依赖
+- 界面收敛为两个：**TUI（主入口，流式输出）+ CLI（`--cli` 备用入口，一次性输出）**
+- **无 TTY 环境（纯管道 / CI / 无终端 SSH）将无法运行**，这是只留 TUI 的硬代价
+
+### 流式显示：TUI 端到端验证
+
+- 引擎 `_stream_chat` + `stream_callback` 原本已实现，本次补齐 TUI 侧的回归证据：
+  `tests/test_tui_streaming.py` 三条 —— 增量回调使气泡分次增长、`chunk=None` 整块丢弃、
+  本地 SSE 服务器（逐帧 0.25s）→ 真 `ModelConnection` → 真 TUI 气泡的端到端链路
+- 实测上游形态差异：`spark-x2.6-4b`（讯飞 MaaS）在带系统提示时先静默思考约 19s 再整段吐完，
+  裸请求则 16ms 一块逐块推（42 块 / 703ms）。**客户端 SSE 解析两条路径都正确**，
+  体感是否逐字取决于上游是否分时 flush
+
 ### 改为纯 FC（function calling）模式
 
 - 系统提示词删掉全部 JSON 协议教学：`{"action":"use_tool",...}` 格式、强制 tool_search 规则、

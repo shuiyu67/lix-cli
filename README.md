@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/version-8.1.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-150+%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-454%20passed-brightgreen" alt="tests">
   <img src="https://img.shields.io/badge/plugins-19-blueviolet" alt="plugins">
 </p>
 
@@ -44,7 +44,7 @@ Lix CLI 是一款基于 Python 的智能编程助手，集成了代码编辑、�
 - **进程保护** — 跨平台单实例保护 + 进程优先级提升 + Windows PPL 风格保护 + 看门狗监控 + 优雅关闭
 - **19 个插件 161+ 个操作** — 代码编辑、Git、浏览器、工程化、文件管理、图像生成、记忆等
 - **双模式界面** — TUI 图形化（主入口，流式输出）+ 传统命令行（`--cli` 备用入口，一次性输出）
-- **150+ 个自动化测试** — pytest 覆盖全部插件和核心模块
+- **454 个自动化测试** — pytest 覆盖全部插件和核心模块
 
 ## 快速开始
 
@@ -102,7 +102,7 @@ launcher.exe
 
 ## 插件列表 (19 个)
 
-> 更多社区插件请访问 [lix-cli-plugins](https://gitee.com/shuiyu1123/xiaoli-cli-plugins)，使用 `/plugin install <插件码>` 一键安装。
+> 更多社区插件请访问 [插件仓库](https://gitee.com/shuiyu1123/xiaoli-cli-plugins)，使用 `/plugin install <插件码>` 一键安装。
 
 ### 核心生产力
 
@@ -290,7 +290,7 @@ lix-cli/
 │   └── send_image.py
 ├── skills/                     # 技能
 ├── image_engine/               # 图像识别引擎
-├── tests/                      # 测试套件 (150+ 用例)
+├── tests/                      # 测试套件 (454 用例)
 ├── love.txt                    # 彩蛋情话
 └── about.txt                   # 关于信息
 ```
