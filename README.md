@@ -43,7 +43,7 @@ Lix CLI 是一款基于 Python 的智能编程助手，集成了代码编辑、�
 - **MCP 协议** — 19 个插件全部实现 MCP 定义，支持 Function Calling 原生调用
 - **进程保护** — 跨平台单实例保护 + 进程优先级提升 + Windows PPL 风格保护 + 看门狗监控 + 优雅关闭
 - **19 个插件 161+ 个操作** — 代码编辑、Git、浏览器、工程化、文件管理、图像生成、记忆等
-- **三模式界面** — TUI 图形化 + 传统命令行 + Web UI 浏览器界面
+- **双模式界面** — TUI 图形化（主入口，流式输出）+ 传统命令行（`--cli` 备用入口，一次性输出）
 - **150+ 个自动化测试** — pytest 覆盖全部插件和核心模块
 
 ## 快速开始
@@ -229,28 +229,22 @@ memory_plugin chat_search 图像生成
 | `/diff` | Diff 显示方式（弹窗 / 主终端内 / 关闭） |
 | `/quit` | 退出 |
 
-## Web UI
+## 运行模式
 
-WebSocket 实时交互界面，支持完整的 AI 对话体验。
+TUI 是主入口，启动即进；CLI 保留为备用入口，适合脚本化/最小依赖场景。
 
 ```bash
-# 方式 1: 启动 WebSocket 后端（推荐）
-python webui_server.py --port 8080
-# 浏览器访问 http://localhost:8080
-
-# 方式 2: 直接打开静态页面
-start webui.html       # Windows
-open webui.html        # macOS
-xdg-open webui.html    # Linux
+python ai_cli.py           # TUI（默认）
+python ai_cli.py --cli     # CLI 备用入口
 ```
+
+两者能力一致，差异只有一处：**TUI 流式逐字输出，CLI 一次性输出**。
 
 ## 项目结构
 
 ```
 xiaoli-cli/
 ├── ai_cli.py                   # 主入口
-├── webui.html                  # Web UI 界面
-├── webui_server.py             # Web UI 后端
 ├── launcher.py                 # 智能启动器
 ├── config.json.example         # 配置模板
 ├── easter_egg.py               # 彩蛋

@@ -7,7 +7,7 @@ ollama 等本地服务走其自带的 /v1 兼容口（如 http://localhost:11434
 本模块承接原 ai_engines/openai_engine.py 的全部调用逻辑（FC 探测缓存、
 思考内容解析、历史构建、友好报错），对外保持旧引擎接口
 （generate_response / current_model_name / set_registry_model ...），
-使 cli_base / cli_core / tui / websocket / webui 的既有调用面零改动。
+使 cli_base / cli_core / tui / websocket 的既有调用面零改动。
 """
 
 import json
