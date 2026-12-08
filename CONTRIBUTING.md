@@ -6,7 +6,7 @@
 
 ### 报告 Bug
 
-1. 在 Gitee 上创建 [Issue](https://gitee.com/shuiyu1123/xiaoli-cli/issues)
+1. 在 Gitee 上创建 [Issue](https://gitee.com/shuiyu1123/lix-cli/issues)
 2. 描述清楚问题的复现步骤、期望行为和实际行为
 3. 附上相关的日志输出或截图
 4. 注明你的 Python 版本和操作系统
@@ -21,7 +21,7 @@
 
 ```bash
 # 1. Fork 并克隆
-git clone https://gitee.com/你的用户名/xiaoli-cli.git
+git clone https://gitee.com/你的用户名/lix-cli.git
 cd lix-cli
 
 # 2. 创建特性分支
@@ -142,4 +142,4 @@ python -m pytest tests/ -v --tb=short
 
 如有疑问，欢迎在 Gitee 上提 Issue 或通过以下方式联系：
 
--  仓库：https://gitee.com/shuiyu1123/xiaoli-cli
+-  仓库：https://gitee.com/shuiyu1123/lix-cli

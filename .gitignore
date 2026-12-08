@@ -29,6 +29,12 @@ logs/
 # 聊天记录
 chat_history/
 
+# Clawli 手机上传落盘（运行时数据）
+clawli_files/
+
+# 提醒任务持久化（运行时数据）
+scheduler_tasks.json
+
 # 系统文件
 .DS_Store
 Thumbs.db

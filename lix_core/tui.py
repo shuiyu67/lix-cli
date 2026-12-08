@@ -1579,7 +1579,7 @@ if TEXTUAL_AVAILABLE:
             box_line(seg, sum(_w(s) for s, _ in seg))
 
             # R16 社区地址
-            line16 = "  加入 Lix 开发者社区 https://gitee.com/shuiyu1123/xiaoli-cli"
+            line16 = "  加入 Lix 开发者社区 https://gitee.com/shuiyu1123/lix-cli"
             box_line([(line16, _Theme.BORDER)], _w(line16))
 
             # R17 轮转提示
@@ -1682,7 +1682,7 @@ if TEXTUAL_AVAILABLE:
                 "",
                 "  ╔══════════════════════════════════════════════╗",
                 "  ║                                              ║",
-                "  ║    Lix CLI v8.1.0                        ║",
+                "  ║    Lix CLI v9.0.0                        ║",
                 "  ║    智能编程助手 · opencode 风格               ║",
                 "  ║                                              ║",
                 "  ╚══════════════════════════════════════════════╝",
@@ -1721,7 +1721,7 @@ if TEXTUAL_AVAILABLE:
             scroll = self.query_one("#chat-scroll")
             lines = [
                 ("", "msg-dim"),
-                ("  ◆ Lix CLI v8.1.0", "msg-welcome"),
+                ("  ◆ Lix CLI v9.0.0", "msg-welcome"),
                 ("", "msg-dim"),
                 ("   代码编辑 · 代码搜索 · Git 集成 · 多引擎", "msg-system"),
                 ("   输入 /help 查看命令 | /model 切换引擎", "msg-system"),
@@ -1889,7 +1889,7 @@ if TEXTUAL_AVAILABLE:
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
             workspace = os.path.basename(self.bridge.cwd())
             hdr.update(
-                f" ◆ Lix CLI v8.1.0 │ {workspace} │ {engine}{plan_tag}"
+                f" ◆ Lix CLI v9.0.0 │ {workspace} │ {engine}{plan_tag}"
             )
 
         def _update_status(self, text: str):

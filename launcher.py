@@ -763,7 +763,10 @@ def run_wizard_app(launcher):
         def compose(self) -> ComposeResult:
             with Vertical():
                 for text, col in logo_rows():
-                    yield Static(text, classes="logo", markup=False, styles={"color": col})
+                    # textual>=3 的 Static 不再接受 styles= 关键字（7.4 实测 TypeError）
+                    row = Static(text, classes="logo", markup=False)
+                    row.styles.color = col
+                    yield row
                 yield Static("Lix CLI · 首次启动向导（一路回车即可）", classes="tag")
                 with Vertical(id="box"):
                     yield VerticalScroll(id="log")

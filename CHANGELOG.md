@@ -4,7 +4,29 @@
 
 ---
 
-## 未发布 — TUI 对齐 iFlow CLI & Diff 显示进 TUI
+## v9.0.0 (2026-12-08) — 仓库清理 & 无数据初始化
+
+### 仓库清理：删除 5 个已跟踪的临时文件
+
+- 删除 `_e2e_live.py` / `_e2e_stream_live.py` / `_e2e_ws_live.py`：改名与流式联调时的一次性脚本，
+  依赖本机进程与环境，对使用者无价值
+- 删除 `clawli_files/测试_图_9589633.png`：Clawli 上传功能的调试残留图片
+- 删除 `scheduler_tasks.json`：提醒任务的运行时持久化文件，由 `scheduler` 插件在首次写入时自建
+- `.gitignore` 新增 `clawli_files/`、`scheduler_tasks.json`，防止运行时数据再次入库
+- 已跟踪文件 **132 → 127**
+
+### 无数据初始化（仓库交付零残留数据）
+
+- 清空 `chat_history/`（268 个会话 JSON，含旧路径工作区库）
+- 删除 `config.json`（本机模型配置，含真实引擎参数）——首次启动由 `config.json.example` 模板重新配置
+- 清空 `memory/`、`work/`、`test_skill_dir/`、`.tui_snapshots/`、`.pytest_cache/`、全部 `__pycache__/`、`*.log`
+
+### 版本号 8.1.0 → 9.0.0
+
+- `lix_core/constants.py`、`about.txt`、`launcher.bat`、`lix_core/rich_tui.py`、`lix_core/tui.py`、
+  `lsp_client.py`、`mcp_client.py`、`README.md`、`README.en.md`、`tools/tui_visual_review.py` 共 16 行
+- `about.txt` 内部构建号 `20260801` → `20261208`
+- 仓库改名：GitHub `XiaoLi-CLI` → `lix-cli`，Gitee `xiaoli-cli` → `lix-cli`
 
 ### 全面更名 Lix CLI（模块名 / 目录 / 入口）
 

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-8.1.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.0.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
   <img src="https://img.shields.io/badge/tests-454%20passed-brightgreen" alt="tests">
@@ -27,7 +27,7 @@
 ##  Quick Start
 
 ```bash
-git clone https://gitee.com/shuiyu1123/xiaoli-cli.git
+git clone https://gitee.com/shuiyu1123/lix-cli.git
 cd lix-cli
 pip install -r requirements.txt
 python ai_cli.py
