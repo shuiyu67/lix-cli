@@ -24,6 +24,7 @@ from .constants import TEXTUAL_AVAILABLE, VERSION
 
 if TEXTUAL_AVAILABLE:
     import re
+    import time
     import asyncio
     from textual.app import App, ComposeResult
     from textual.containers import Horizontal, Vertical, VerticalScroll, Container
@@ -232,6 +233,20 @@ if TEXTUAL_AVAILABLE:
         scrollbar-color: {_Theme.BORDER};
         scrollbar-color-hover: {_Theme.TEXT_MUTED};
         padding: 0 1;
+    }}
+
+    /* 等待指示条：固定在消息流与输入框之间，不随消息滚动、不参与 mount 竞态。
+       AI 处理期间一直刷新 spinner + 累计秒数，避免用户误判卡死。 */
+    #stage-line {{
+        height: 1;
+        padding: 0 1;
+        color: {_Theme.THINKING};
+        text-style: italic;
+        display: none;
+    }}
+
+    #stage-line.active {{
+        display: block;
     }}
 
     /* opencode 式 role 标记消息行 */
@@ -684,6 +699,70 @@ if TEXTUAL_AVAILABLE:
 
         def stop(self):
             self._running = False
+
+
+    class ThinkingBlock(Static):
+        """思考块：流式追加 + 可折叠（默认收起，避免长思考刷屏）。
+
+        收起态（默认）：单行 `┆ 思考 1.2k 字 ▸ 最近一句…`。
+            字数随分片实时增长，本身就是「它在流」的证据，同时只占一行。
+        展开态：标题 + 全文，展开期间照常逐片追加。
+        单击切换展开/收起。
+        """
+
+        TAIL_CHARS = 32      # 收起态保留的末尾字符数
+        MAX_LINES = 300      # 展开态渲染上限，超出则首尾保留、中间省略
+
+        def __init__(self, **kwargs):
+            kwargs.setdefault("classes", "msg-thinking")
+            kwargs.setdefault("markup", False)
+            super().__init__("", **kwargs)
+            self._buf = ""
+            self._open = False
+
+        # ── 流式追加 ──
+        def append(self, chunk):
+            self._buf += str(chunk)
+            self._repaint()
+
+        @property
+        def char_count(self):
+            return len(self._buf)
+
+        @property
+        def is_open(self):
+            return self._open
+
+        @staticmethod
+        def _fmt_count(n):
+            return ("%d 字" % n) if n < 1000 else ("%.1fk 字" % (n / 1000.0))
+
+        def _repaint(self):
+            body = self._buf
+            head = "  ┆ 思考 %s %s" % (self._fmt_count(len(body)),
+                                      "▾" if self._open else "▸")
+            if not self._open:
+                # 只取末尾一小段：思考上万字时也不会退化成 O(n) 的整段处理
+                tail = " ".join(body[-400:].split())[-self.TAIL_CHARS:]
+                self.update((head + "  " + tail).rstrip() if tail else head + "  …")
+                return
+
+            lines = body.splitlines() or [body]
+            if len(lines) > self.MAX_LINES:
+                dropped = len(lines) - self.MAX_LINES
+                lines = (lines[:1]
+                         + ["…（中间省略 %d 行）" % dropped]
+                         + lines[-(self.MAX_LINES - 3):])
+            self.update(head + "\n" + "\n".join(
+                ("  ┆ " + ln) if ln.strip() else "" for ln in lines))
+
+        # ── 折叠/展开 ──
+        def toggle(self):
+            self._open = not self._open
+            self._repaint()
+
+        def on_click(self):
+            self.toggle()
 
 
     # ═══════════════════════════════════════════════════
@@ -1350,6 +1429,15 @@ if TEXTUAL_AVAILABLE:
             self.bridge = _TUIBridge(cli)
             self._thinking_widget = None
             self._typing_widget = None
+            self._think_widget = None   # 可折叠思考块（流式追加，每轮重建）
+            self._stream_widget = None  # 正文流式气泡
+            self._stream_buf = ""
+            # 等待指示条状态：引用计数必须留，FC 工具执行会再入下一轮请求
+            self._stage_widget = None
+            self._stage_depth = 0
+            self._stage_text = "思考中"
+            self._stage_t0 = 0.0
+            self._stage_frame = 0
             self._input_history = []   # 历史输入（f3/上翻）
             self._hist_idx = None
             self._tool_folded = True   # 工具调用折叠开关（f4）
@@ -1373,6 +1461,7 @@ if TEXTUAL_AVAILABLE:
                 with Vertical(id="main"):
                     yield Static("", id="home-hero", markup=False)
                     yield VerticalScroll(id="chat-scroll")
+                    yield Static("", id="stage-line", markup=False)
                     with Vertical(id="input-area"):
                         yield Rule(id="input-rule-top")
                         with Horizontal(id="input-line"):
@@ -1396,6 +1485,9 @@ if TEXTUAL_AVAILABLE:
         def on_mount(self):
             # 持久输出桥：cli 任意线程的输出统一进 TUI（替代 stdout，防花屏）
             self.cli.tui_output_callback = self._tui_push
+            # 等待阶段桥：cli 每轮请求、每次工具执行前后调它（见 _tui_stage）
+            self.cli.tui_stage_callback = self._tui_stage
+            self.set_interval(0.1, self._tick_stage)
             self._init_vim_mode()
             # 面板/Home 固定单件（此后只 update() 刷新，杜绝 remove_children/mount 竞态堵泵）
             for pid in ("panel-sessions", "panel-files", "panel-engine", "panel-status"):
@@ -1682,7 +1774,7 @@ if TEXTUAL_AVAILABLE:
                 "",
                 "  ╔══════════════════════════════════════════════╗",
                 "  ║                                              ║",
-                "  ║    Lix CLI v9.1.0                        ║",
+                "  ║    Lix CLI v9.1.1                        ║",
                 "  ║    智能编程助手 · opencode 风格               ║",
                 "  ║                                              ║",
                 "  ╚══════════════════════════════════════════════╝",
@@ -1721,7 +1813,7 @@ if TEXTUAL_AVAILABLE:
             scroll = self.query_one("#chat-scroll")
             lines = [
                 ("", "msg-dim"),
-                ("  ◆ Lix CLI v9.1.0", "msg-welcome"),
+                ("  ◆ Lix CLI v9.1.1", "msg-welcome"),
                 ("", "msg-dim"),
                 ("   代码编辑 · 代码搜索 · Git 集成 · 多引擎", "msg-system"),
                 ("   输入 /help 查看命令 | /model 切换引擎", "msg-system"),
@@ -1889,7 +1981,7 @@ if TEXTUAL_AVAILABLE:
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
             workspace = os.path.basename(self.bridge.cwd())
             hdr.update(
-                f" ◆ Lix CLI v9.1.0 │ {workspace} │ {engine}{plan_tag}"
+                f" ◆ Lix CLI v9.1.1 │ {workspace} │ {engine}{plan_tag}"
             )
 
         def _update_status(self, text: str):
@@ -2094,6 +2186,90 @@ if TEXTUAL_AVAILABLE:
             self._add(f"  ⚙ {name}  {summary}  {mark}", cls)
             for ln in str(args or "").split('\n')[:6]:
                 self._add(f"    {ln}", "tool-detail")
+
+        # ── 等待指示条（防「误判卡死」）──
+        #
+        # 为什么不复用消息流里的 ThinkingSpinner：那个挂在 #chat-scroll 内，
+        # 新消息 _add 会追加到它后面把它顶上去，必须频繁摘挂重建（计时归零、
+        # 且有 AwaitRemove 堵泵风险）。改成固定一行后，全程只 update 文本，
+        # 不参与挂载生命周期，计时连续、零竞态。
+
+        STAGE_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+        def _stage_paint(self):
+            """重绘指示条。秒数持续增长 = 进程还活着，这是防误判最直接的信号。"""
+            if self._stage_depth <= 0:
+                return
+            w = self._stage_widget
+            if w is None:
+                try:
+                    w = self._stage_widget = self.query_one("#stage-line", Static)
+                except Exception:
+                    return
+            spin = self.STAGE_FRAMES[self._stage_frame % len(self.STAGE_FRAMES)]
+            self._stage_frame += 1
+            el = int(time.monotonic() - self._stage_t0)
+            try:
+                w.update(f"  {spin} {self._stage_text}  {el}s")
+            except Exception:
+                pass
+
+        def _tick_stage(self):
+            """定时器（0.1s）：无活跃阶段时直接返回，空闲零开销。"""
+            if self._stage_depth > 0:
+                self._stage_paint()
+
+        def _tui_stage(self, text):
+            """cli 线程回调：设置等待阶段。
+
+            text 非空 → 该层开始工作（计数 +1、切阶段文字、显示指示条）；
+            text=None → 该层结束（计数 -1，归零才隐藏）。
+
+            必须用引用计数：FC 工具执行会经 process_conversation 再入下一轮请求，
+            嵌套时内层先退。用单个布尔量的话，内层先结束时会把外层的指示条
+            提前关掉——正好又变成「干等、屏幕不动」。
+            """
+            def _apply():
+                w = self._stage_widget
+                if w is None:
+                    try:
+                        w = self._stage_widget = self.query_one("#stage-line", Static)
+                    except Exception:
+                        return
+                if text is None:
+                    self._stage_depth = max(0, self._stage_depth - 1)
+                    if self._stage_depth == 0:
+                        w.remove_class("active")
+                    else:
+                        self._stage_text = "思考中"
+                        self._stage_paint()
+                    return
+
+                if text == "等待模型响应":
+                    # 每轮请求的边界（FC 工具执行完会再来一轮）：
+                    # 思考块与正文气泡各自另起，别把两轮内容糊进同一个块。
+                    self._think_widget = None
+                    self._stream_widget = None
+                    self._stream_buf = ""
+
+                if self._stage_depth == 0:
+                    self._stage_t0 = time.monotonic()
+                    self._stage_frame = 0
+                self._stage_depth += 1
+                self._stage_text = text
+                w.add_class("active")
+                self._stage_paint()
+
+            try:
+                self.call_from_thread(_apply)
+            except RuntimeError:
+                # 已在 UI 线程
+                try:
+                    self.call_after_refresh(_apply)
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
         def _show_thinking(self):
             """显示动画思考指示器"""
@@ -3995,9 +4171,12 @@ if TEXTUAL_AVAILABLE:
                     eng = getattr(self.cli, "current_engine", None)
                     if eng is not None:
                         eng.thinking_callback = self._tui_push_thinking
+                        # 思考增量：流式模型边收边贴（走可折叠思考块）
+                        eng.thinking_delta_callback = self._tui_thinking_delta
                         # 流式：引擎每收到一段增量就回调，这里贴成实时气泡
                         self._stream_widget = None
                         self._stream_buf = ""
+                        self._think_widget = None
                         eng.stream_callback = self._tui_stream_delta
                 except Exception:
                     pass
@@ -4043,6 +4222,11 @@ if TEXTUAL_AVAILABLE:
                 if chunk is None:
                     self._stream_discard()
                     return
+                # 标记：这一轮正文已经流式上屏了，收尾时不要再整段重发一遍
+                try:
+                    self.cli._stream_echoed = True
+                except Exception:
+                    pass
                 self._stream_buf = getattr(self, "_stream_buf", "") + str(chunk)
                 w = getattr(self, "_stream_widget", None)
                 if w is None:
@@ -4079,17 +4263,34 @@ if TEXTUAL_AVAILABLE:
                 self._safe_unmount(w, "rm-stream")
 
         def _tui_push_thinking(self, text):
-            """引擎线程回调：把模型思考内容以浅色（dim italic）贴进对话区"""
+            """整段思考（非流式模型 / 正文里剥出的  thinking…</think>）→ 灌进思考块"""
+            if text:
+                self._tui_thinking_delta(text)
+
+        def _tui_thinking_delta(self, chunk):
+            """引擎线程回调：思考增量（流式）→ 可折叠思考块实时追加。
+
+            收起态下每片只改标题里的字数与末尾一句，所以「流」本身可见，
+            又不会把整屏刷掉；用户点一下就地展开看全文。
+            """
             def _apply():
                 self._remove_typing_indicator()
-                lines = [ln.rstrip() for ln in str(text or "").splitlines() if ln.strip()]
-                if not lines:
-                    return
-                self._add("  ┆ 思考", "msg-thinking")
-                for ln in lines[:40]:
-                    self._add(f"  ┆ {ln}", "msg-thinking")
-                if len(lines) > 40:
-                    self._add(f"  ┆ …（思考共 {len(lines)} 行）", "msg-thinking")
+                w = self._think_widget
+                if w is None:
+                    try:
+                        w = ThinkingBlock()
+                        self._think_widget = w
+                        self._append(w)
+                    except Exception:
+                        return
+                try:
+                    w.append(chunk)
+                except Exception:
+                    pass
+                try:
+                    self.query_one("#chat-scroll").scroll_end(animate=False)
+                except Exception:
+                    pass
             try:
                 self.call_from_thread(_apply)
             except RuntimeError:

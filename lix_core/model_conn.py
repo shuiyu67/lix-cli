@@ -451,7 +451,9 @@ class ModelConnection:
             return {"error": f"HTTP {r.status_code}: {r.text[:200]}"}
         if stream:
             def events():
-                for line in r.iter_lines(decode_unicode=True):
+                # chunk_size=1：默认 512 字节缓冲会把 SSE 攒批，转发端看到的
+                # 也是一次性到达。逐字节读由 requests 内部的增量解码器处理多字节字符。
+                for line in r.iter_lines(chunk_size=1, decode_unicode=True):
                     if line and line.startswith("data:"):
                         yield line
             return events()
@@ -528,8 +530,11 @@ class ModelConnection:
 
         pieces, reasoning = [], []
         calls = []
+        # 思考增量：设了 thinking_delta_callback 就边收边发（TUI 实时显示），
+        # 否则攒成整段在流末一次性输出（CLI 模式 / 老消费者）。
+        on_think = getattr(self, "thinking_delta_callback", None)
         try:
-            for ev in adapter.iter_stream(resp.iter_lines()):
+            for ev in adapter.iter_stream(resp.iter_lines(chunk_size=1)):
                 if ev.type == "text":
                     pieces.append(ev.text)
                     try:
@@ -537,7 +542,13 @@ class ModelConnection:
                     except Exception:
                         pass
                 elif ev.type == "reasoning":
-                    reasoning.append(ev.text)
+                    if on_think is not None:
+                        try:
+                            on_think(ev.text)
+                        except Exception:
+                            pass
+                    else:
+                        reasoning.append(ev.text)
                 elif ev.type == "tool_call" and ev.tool_call is not None:
                     calls.append(ev.tool_call)
                 elif ev.type == "error":
@@ -692,8 +703,12 @@ class ModelConnection:
 
         pieces, reasoning = [], []
         tc_acc = {}
+        # 思考增量回调：TUI 注入时边收边贴，否则攒成整段在流末输出
+        on_think = getattr(self, "thinking_delta_callback", None)
         try:
-            for raw in resp.iter_lines():
+            # chunk_size=1 是关键：默认 512 字节缓冲会把 SSE 帧攒成一批，
+            # 回调虽然次数正确但全都挤在流末同一时刻，看起来就是「一次性出现」。
+            for raw in resp.iter_lines(chunk_size=1):
                 if not raw:
                     continue
                 line = raw.decode("utf-8", "replace").strip()
@@ -721,7 +736,13 @@ class ModelConnection:
                         pass
                 rsn = delta.get("reasoning_content") or delta.get("reasoning")
                 if rsn:
-                    reasoning.append(str(rsn))
+                    if on_think is not None:
+                        try:
+                            on_think(str(rsn))
+                        except Exception:
+                            pass
+                    else:
+                        reasoning.append(str(rsn))
                 for tc in (delta.get("tool_calls") or []):
                     idx = tc.get("index", 0)
                     slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})

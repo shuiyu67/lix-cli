@@ -65,6 +65,11 @@ class DisplayMixin:
     def _display_response(self, content, is_continue=False):
         """统一显示 AI 响应，支持 TUI 和 CLI 模式（仅展示层截断，不改存储）"""
         user_id_display = f"[用户ID: {self.user_id}]"
+        # TUI 流式路径：正文已经逐片上屏，这里再整段发一次就是重复显示。
+        # 只补一行用户 ID，内容交给流式气泡。
+        if self.tui_output_callback and getattr(self, "_stream_echoed", False):
+            self._output(f"   {user_id_display}")
+            return
         # 仅展示截断：存储用的 shared_conversation_history 仍是完整内容
         content = self._truncate_for_display(content)
         response_lines = content.split('\n')

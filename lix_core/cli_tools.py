@@ -268,7 +268,16 @@ class ToolMixin:
             except Exception:
                 pass
 
-        tool_results = self.process_tool_call(tool_data)
+        # TUI：工具可能跑几十秒（构建 / 测试 / 长命令），期间必须让指示条显示
+        # 「执行 xxx」并继续走秒，否则屏幕上只有一行静态工具名，看起来像卡死。
+        _stage = getattr(self, "tui_stage_callback", None) if self.tui_output_callback else None
+        if _stage:
+            _stage(f"执行 {tool_name}")
+        try:
+            tool_results = self.process_tool_call(tool_data)
+        finally:
+            if _stage:
+                _stage(None)
         full_result = normalize_tool_text(tool_results)
 
         if showed_hint:
@@ -294,7 +303,16 @@ class ToolMixin:
 
         self._output(f"   正在批量执行 {len(tool_calls_list)} 个工具")
 
-        results = self.process_tool_calls_concurrent(tool_calls_list)
+        # TUI：批量工具并发跑，同样要挂指示条（并发线程内不重复设 stage，
+        # 否则每个线程都改一次计数，退出顺序一乱指示条就提前关掉）。
+        _stage = getattr(self, "tui_stage_callback", None) if self.tui_output_callback else None
+        if _stage:
+            _stage(f"执行 {len(tool_calls_list)} 个工具")
+        try:
+            results = self.process_tool_calls_concurrent(tool_calls_list)
+        finally:
+            if _stage:
+                _stage(None)
 
         from datetime import datetime
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

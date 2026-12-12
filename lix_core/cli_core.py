@@ -974,16 +974,25 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
     def _generate_response_with_animation(self, current_input, liugin_prompts=None):
         """生成AI响应并显示等待动画 — 支持 ESC 跨平台取消"""
-        # TUI 模式：不做动画
+        # TUI 模式：等待指示由 TUI 的 #stage-line 负责（见 tui._tui_stage）。
+        # 这里必须在「每次请求」前后通知，而不是只在用户回车时——FC 工具执行完会
+        # 经 process_conversation 的 while 循环再发一次请求，全部都要有指示。
         if self.tui_output_callback:
+            self._stream_echoed = False   # 新一轮：正文还没上屏
             system_prompt = self._build_system_prompt(liugin_prompts)
             if not self.current_engine:
                 return "错误: 当前没有可用的模型，请用 /model add 添加模型（OpenAI 兼容格式）"
             # 混合模式：下发 FC 工具定义，tool_choice=auto —— 模型可自行选择
             # 用 FC 结构化调用，或回退到纯 JSON action（两种都会被正确处理）。
             fc_tools = self._build_fc_tools(current_input)
-            response = self._call_engine_with_tools(current_input, system_prompt, fc_tools)
-            return response
+            stage = getattr(self, "tui_stage_callback", None)
+            if stage:
+                stage("等待模型响应")
+            try:
+                return self._call_engine_with_tools(current_input, system_prompt, fc_tools)
+            finally:
+                if stage:
+                    stage(None)
 
         # CLI 模式：去掉流式显示与逐帧加载动画，改为「一次性等待 + 完整输出」。
         # 仍用线程跑生成以支持 ESC 取消，但不再喷任何中间动画/情话帧。
