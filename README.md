@@ -1,7 +1,10 @@
 # Lix CLI
 
 <p align="center">
-  <img src="logo.png" width="120" alt="Lix CLI logo">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo-light.svg" width="120" alt="Lix CLI logo">
+  </picture>
 </p>
 
 <p align="center">
@@ -12,7 +15,7 @@
   <img src="https://img.shields.io/badge/version-9.1.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-454%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-593%20passed-brightgreen" alt="tests">
   <img src="https://img.shields.io/badge/plugins-19-blueviolet" alt="plugins">
 </p>
 

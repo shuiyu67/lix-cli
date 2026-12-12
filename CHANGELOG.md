@@ -87,6 +87,26 @@
   没有一步再出现「参数按 schema 传了却被说格式错」
 - 递归列表层级正确：同级文件与子目录对齐、子项比父项深一级
 - 测试 **574 → 593 passed / 29 skipped**（含 19 条新增）
+- README 的 tests badge `454 passed` 同步为 `593 passed`（一直没跟上）
+
+### 品牌：新版几何 logo（双主题）
+
+`assets/brand/` 新增四个文件，全部由 `logo-geometric.svg` 派生，path 一个字节未改：
+
+| 文件 | 用途 |
+|---|---|
+| `logo-dark.svg` | 深色底（GitHub Dark、终端、暗色官网），外框提亮到 `#514D5A` |
+| `logo-light.svg` | 浅色底（GitHub Light、白底官网），外框 `#C9C2D9` + 渐变整体压暗 |
+| `logo-square-dark.svg` / `logo-square-light.svg` | 同上，保留 1536² 方形画布，给头像位 / 社交头图用 |
+
+- 去掉原文件的纯黑 `rect` 背景，改成透明底，可叠任意底色
+- 外框原 `#3C3943` 对 `#000` 只有 1.86:1、对 `#0D1117` 只有 1.67:1，缩到 120px 就糊进背景；
+  深底版提到 `#514D5A`（对 `#0D1117` 2.31:1）
+- 原渐变 `#D4A4F9 → #9BDBE8` 对白底只有 1.5~1.7:1，浅底版逐 stop 压暗（色相不变、饱和度收 18%），
+  全部落在白底 4.5:1 以上，实测映射 `#A14CE2 → #2F8091`
+- `viewBox` 从 `0 0 1536 1536` 裁到 frame bbox + 8% padding（`234 277 1070 982`），
+  图形从占画布 61% 提到 88%，README 里 120px 的实际观感不再偏小
+- README.md / README.en.md 改用 `<picture>` + `prefers-color-scheme`，GitHub 会按主题自动选版本
 
 ### 版本号 9.0.0 → 9.1.0
 
