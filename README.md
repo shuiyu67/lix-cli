@@ -3,7 +3,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
-    <img src="assets/brand/logo-light.svg" width="120" alt="Lix CLI logo">
+    <img src="assets/brand/logo-light.svg" width="240" alt="Lix CLI logo">
   </picture>
 </p>
 

@@ -95,18 +95,24 @@
 
 | 文件 | 用途 |
 |---|---|
-| `logo-dark.svg` | 深色底（GitHub Dark、终端、暗色官网），外框提亮到 `#514D5A` |
-| `logo-light.svg` | 浅色底（GitHub Light、白底官网），外框 `#C9C2D9` + 渐变整体压暗 |
-| `logo-square-dark.svg` / `logo-square-light.svg` | 同上，保留 1536² 方形画布，给头像位 / 社交头图用 |
+| `logo-dark.svg` | 深色主题的 README 配图，外框提亮到 `#514D5A` |
+| `logo-light.svg` | 浅色主题的 README 配图，外框 `#C9C2D9` + 渐变整体压暗 |
+| `logo-square-dark.svg` / `logo-square-light.svg` | 同上，保留 1536² 方形画布备用 |
+
+这个 logo 只用在 GitHub / Gitee 的仓库介绍页（README）与 `assets/brand/` 目录本身，
+不出现在 CLI 运行时输出、官网或任何其它物料上。
 
 - 去掉原文件的纯黑 `rect` 背景，改成透明底，可叠任意底色
-- 外框原 `#3C3943` 对 `#000` 只有 1.86:1、对 `#0D1117` 只有 1.67:1，缩到 120px 就糊进背景；
+- 外框原 `#3C3943` 对 `#000` 只有 1.86:1、对 `#0D1117` 只有 1.67:1，即便放到 240px 也糊进背景；
   深底版提到 `#514D5A`（对 `#0D1117` 2.31:1）
 - 原渐变 `#D4A4F9 → #9BDBE8` 对白底只有 1.5~1.7:1，浅底版逐 stop 压暗（色相不变、饱和度收 18%），
   全部落在白底 4.5:1 以上，实测映射 `#A14CE2 → #2F8091`
 - `viewBox` 从 `0 0 1536 1536` 裁到 frame bbox + 8% padding（`234 277 1070 982`），
-  图形从占画布 61% 提到 88%，README 里 120px 的实际观感不再偏小
-- README.md / README.en.md 改用 `<picture>` + `prefers-color-scheme`，GitHub 会按主题自动选版本
+  图形从占画布 61% 提到 88%
+- README 显示宽度定为 `240`：最小圆弧半径 7.47 单位缩到 240px 后约 1.68px，圆弧不会退化成直角
+  （原先 `120` 只剩 0.84px，尖角会毛刺）
+- README.md / README.en.md 改用 `<picture>` + `prefers-color-scheme`，GitHub 按主题自动选版本；
+  Gitee 不支持 media query，会回退到 `<img>` 的浅色版，在其白底默认主题下正常
 
 ### 版本号 9.0.0 → 9.1.0
 
