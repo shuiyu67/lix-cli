@@ -66,6 +66,12 @@
 传目录也直接拒掉。
 `_norm()` 改走 `realpath`，回执不再回显 `ADMINI~1` 短名。
 
+### safety：拒绝回执指明是哪一次调用
+
+非交互环境 fail-closed 的回执原来只写工具名（「无 TTY）: code_editor」），
+模型分不清被拒的是读还是写、哪个路径，容易换条路径再试。现在带上
+`operation=` / `path=` 短摘要（`_args_brief`）。
+
 ### 历史：保留 tool_calls 之前的说明文本
 
 模型常常先说一句「我先把目录改成 X」再发 `tool_calls`，历史里那条 assistant 的
@@ -80,7 +86,7 @@
 - `code_editor` 五步（create/edit/insert/read_range/find）全部按 schema 字段执行成功，
   没有一步再出现「参数按 schema 传了却被说格式错」
 - 递归列表层级正确：同级文件与子目录对齐、子项比父项深一级
-- 测试 **574 → 592 passed / 29 skipped**（含 18 条新增）
+- 测试 **574 → 593 passed / 29 skipped**（含 19 条新增）
 
 ### 版本号 9.0.0 → 9.1.0
 

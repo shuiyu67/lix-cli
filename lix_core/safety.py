@@ -537,6 +537,27 @@ class SafetyLayer:
 
     # ── 用户交互 ──
 
+    @staticmethod
+    def _args_brief(tool_args, limit: int = 80) -> str:
+        """把参数压成一行短摘要，用于回执里指明是哪一次调用。"""
+        if not isinstance(tool_args, dict):
+            if isinstance(tool_args, str):
+                return tool_args.strip()[:limit]
+            return ""
+        keys = ("operation", "action", "path", "directory", "command", "pattern")
+        parts = []
+        for k in keys:
+            v = tool_args.get(k)
+            if v in (None, ""):
+                continue
+            text = str(v)
+            if len(text) > 48:
+                text = text[:45] + "..."
+            parts.append(f"{k}={text}")
+            if len(", ".join(parts)) >= limit:
+                break
+        return ", ".join(parts)[:limit]
+
     def _ask_user_confirm(self, tool_name: str, tool_args,
                           risk_level: str = "中", impact: str = "",
                           reason: str = "") -> Tuple[bool, str]:
@@ -547,8 +568,12 @@ class SafetyLayer:
         """
         if not _stdin_is_tty():
             self.last_reason = f"{tool_name}: 非交互环境，需确认但无 TTY"
+            # 带上被拦下的操作与路径：只说工具名时，模型不知道是哪一次调用被拒，
+            # 分不清「读这个文件被拒」还是「写那个文件被拒」，容易换个路径瞎试。
+            detail = self._args_brief(tool_args)
+            target = f"{tool_name}({detail})" if detail else tool_name
             return False, (
-                f"需要人工确认，但当前不是交互终端（无 TTY）: {tool_name}。"
+                f"需要人工确认，但当前不是交互终端（无 TTY）: {target}。"
                 f"解决办法：改用 /mode unrestricted（无限制），"
                 f"或在 config.json 的 permissions.allow 里加规则（如 \"{tool_name}\"）。"
             )

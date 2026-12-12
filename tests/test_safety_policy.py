@@ -162,6 +162,15 @@ def test_non_interactive_returns_actionable_message(monkeypatch):
     assert "用户中断" not in msg
 
 
+def test_non_interactive_names_the_denied_call(monkeypatch):
+    """回执只说工具名时，模型不知道是哪一次调用被拒，会换路径瞎试。"""
+    monkeypatch.setattr(safety_mod, "_stdin_is_tty", lambda: False)
+    s = _layer()
+    ok, msg = s.check("file_manager", {"operation": "write", "path": "C:////tmp////a.txt"})
+    assert ok is False
+    assert "operation=write" in msg and "a.txt" in msg, msg
+
+
 def test_manual_mode_non_interactive_fails(monkeypatch):
     monkeypatch.setattr(safety_mod, "_stdin_is_tty", lambda: False)
     s = _layer(mode=MODE_MANUAL)
