@@ -55,6 +55,9 @@
 `关键词 文件模式`、delete_lines→`起 止`、multi→`operations` 的 JSON、structure→`depth`；
 旧写法（把整段塞 `content`）保留兼容。schema 补 `path2`（diff 第二个文件）、`depth`。
 失败回执去掉重复的「错误：」前缀（原先回执是「[执行失败] 错误：文件已存在」）。
+`diff` 漏传第二个文件时把空串 norm 成当前目录、接着 open 目录抛 PermissionError，
+模型只看到「[内部错误] [Errno 13]」；改为明确回「diff 需要两个文件路径（path 与 path2）」，
+传目录也直接拒掉。
 `_norm()` 改走 `realpath`，回执不再回显 `ADMINI~1` 短名。
 
 ### 历史：保留 tool_calls 之前的说明文本
@@ -71,7 +74,7 @@
 - `code_editor` 五步（create/edit/insert/read_range/find）全部按 schema 字段执行成功，
   没有一步再出现「参数按 schema 传了却被说格式错」
 - 递归列表层级正确：同级文件与子目录对齐、子项比父项深一级
-- 测试 **574 → 586 passed / 29 skipped**（含 12 条新增）
+- 测试 **574 → 588 passed / 29 skipped**（含 14 条新增）
 
 ### 版本号 9.0.0 → 9.1.0
 

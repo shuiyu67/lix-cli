@@ -1293,16 +1293,25 @@ else:
         if not path:
             return "错误：请提供第一个文件路径"
         f1 = self._norm(path)
-        f2 = self._norm(rest.split()[0] if rest.strip() else "")
-        if not os.path.exists(f1):
-            return f"错误：文件不存在: {f1}"
-        if not os.path.exists(f2):
-            return f"错误：文件不存在: {f2}"
+        second = rest.split()[0] if rest.strip() else ""
+        if not second:
+            # 旧逻辑把空串 norm 成当前目录，接着 open 目录抛 PermissionError，
+            # 模型拿到的是「[内部错误] [Errno 13]」——看不出是自己漏传了第二个文件
+            return "错误：diff 需要两个文件路径（path 与 path2）"
+        f2 = self._norm(second)
+        for label, fp in (("第一个文件", f1), ("第二个文件", f2)):
+            if not os.path.exists(fp):
+                return f"错误：文件不存在: {fp}"
+            if os.path.isdir(fp):
+                return f"错误：{label}是目录，diff 只能比两个文件: {fp}"
 
-        with open(f1, 'r', encoding='utf-8') as f:
-            l1 = f.readlines()
-        with open(f2, 'r', encoding='utf-8') as f:
-            l2 = f.readlines()
+        try:
+            with open(f1, 'r', encoding='utf-8') as f:
+                l1 = f.readlines()
+            with open(f2, 'r', encoding='utf-8') as f:
+                l2 = f.readlines()
+        except (OSError, UnicodeDecodeError) as e:
+            return f"错误：读取失败 - {e}"
 
         diff = '\n'.join(difflib.unified_diff(l1, l2, fromfile=f1, tofile=f2, lineterm=''))
         return diff or "两个文件完全相同"

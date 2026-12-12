@@ -281,6 +281,17 @@ class TestCodeEditorStructuredArgs:
         assert "hello" in out, out
         assert "请提供搜索关键词" not in out
 
+    def test_diff_missing_second_file_reports_clearly(self, editor, src):
+        """漏传 path2 时旧实现把空串 norm 成当前目录，open 目录抛 PermissionError。"""
+        out = as_text(editor.execute(operation="diff", path=src))
+        assert "path2" in out or "两个文件" in out, out
+        assert "Errno" not in out and "Traceback" not in out
+
+    def test_diff_directory_rejected(self, editor, src, tmp_path):
+        out = as_text(editor.execute(operation="diff", path=src, path2=str(tmp_path)))
+        assert "目录" in out, out
+        assert "Errno" not in out
+
     def test_failure_prefix_not_duplicated(self, editor, tmp_path):
         """回执不该是「[执行失败] 错误：文件已存在」。"""
         fp = tmp_path / "dup.py"
