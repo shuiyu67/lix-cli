@@ -268,7 +268,7 @@ class LspClient:
                 "workspace": {"workspaceFolders": True,
                                "configuration": True},
             },
-            "clientInfo": {"name": "lix-cli", "version": "9.1.0"},
+            "clientInfo": {"name": "lix-cli", "version": "9.1.1"},
         })
         if isinstance(result, dict):
             self.capabilities = result.get("capabilities", {}) or {}

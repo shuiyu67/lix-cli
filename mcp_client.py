@@ -152,7 +152,7 @@ class McpClient:
         result = self._send("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "lix-cli", "version": "9.1.0"},
+            "clientInfo": {"name": "lix-cli", "version": "9.1.1"},
         })
         # 通知 server 初始化完成（无响应，无需等待）
         self._send("notifications/initialized", {}, is_notification=True)
