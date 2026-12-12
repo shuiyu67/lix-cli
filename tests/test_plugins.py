@@ -221,6 +221,75 @@ class TestCmdExecutor:
         assert is_error(result)
 
 
+class TestCodeEditorStructuredArgs:
+    """按 schema 传结构化字段时必须能真正执行。
+
+    旧实现把所有操作都映射成 (path, content) 两个位置参数：模型按 schema 传
+    old_text/new_text 得到「格式: edit <文件> <old_text> <<<>>> <new_text>」，
+    传 line_number 得到「行号必须是整数」，传 pattern 得到「请提供搜索关键词」——
+    回执还让它去猜一个 schema 里根本没有的分隔符。
+    """
+
+    @pytest.fixture
+    def editor(self):
+        mod = load_module("code_editor", os.path.join(PLUGINS_DIR, "code_editor.py"))
+        return plugin_class(mod)()
+
+    @pytest.fixture
+    def src(self, tmp_path):
+        f = tmp_path / "m.py"
+        f.write_text("def hello():\n    print('hello')\n")
+        return str(f)
+
+    def test_edit_with_old_and_new_text(self, editor, src):
+        out = as_text(editor.execute(operation="edit", path=src,
+                                     old_text="print('hello')", new_text="print('hi')"))
+        assert "已编辑" in out, out
+        assert "print('hi')" in open(src, encoding="utf-8").read()
+
+    def test_edit_missing_text_reports_clearly(self, editor, src):
+        out = as_text(editor.execute(operation="edit", path=src,
+                                     old_text="不存在的片段", new_text="x"))
+        assert "未找到" in out, out
+
+    def test_insert_with_line_number(self, editor, src):
+        out = as_text(editor.execute(operation="insert", path=src,
+                                     line_number=2, content="# note"))
+        assert "已在第 2 行插入" in out, out
+        assert "# note" in open(src, encoding="utf-8").read()
+
+    def test_delete_lines_with_range(self, editor, src):
+        out = as_text(editor.execute(operation="delete_lines", path=src,
+                                     start_line=2, end_line=2))
+        assert "已删除第 2-2 行" in out, out
+        assert "print('hello')" not in open(src, encoding="utf-8").read()
+
+    def test_multi_with_operations_array(self, editor):
+        import tempfile as _tf
+        fp = os.path.join(_tf.mkdtemp(), "m.py")
+        open(fp, "w", encoding="utf-8").write("a = 1\nb = 2\n")
+        out = as_text(editor.execute(operation="multi", path=fp, operations=[
+            {"old": "a = 1", "new": "a = 10"},
+            {"old": "b = 2", "new": "b = 20"}]))
+        assert "已替换" in out, out
+        body = open(fp, encoding="utf-8").read()
+        assert "a = 10" in body and "b = 20" in body
+
+    def test_find_with_pattern(self, editor, src):
+        out = as_text(editor.execute(operation="find", directory=os.path.dirname(src),
+                                     pattern="print", file_pattern="*.py"))
+        assert "hello" in out, out
+        assert "请提供搜索关键词" not in out
+
+    def test_failure_prefix_not_duplicated(self, editor, tmp_path):
+        """回执不该是「[执行失败] 错误：文件已存在」。"""
+        fp = tmp_path / "dup.py"
+        fp.write_text("x = 1")
+        out = as_text(editor.execute(operation="create", path=str(fp), content="y"))
+        assert "文件已存在" in out, out
+        assert "错误：错误" not in out and "错误：文件已存在" not in out
+
+
 class TestFileManager:
     """file_manager 功能测试"""
 

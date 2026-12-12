@@ -84,23 +84,107 @@ Diff 弹窗:
                     "pattern": {"type": "string"},
                     "file_pattern": {"type": "string"},
                     "directory": {"type": "string"},
-                    "operations": {"type": "array"}
+                    "operations": {"type": "array", "description": "multi 用：[{\"old\": \"...\", \"new\": \"...\"}]"},
+                    "path2": {"type": "string", "description": "diff 用的第二个文件路径"},
+                    "depth": {"type": "integer", "description": "structure 用的最大深度，默认 3"}
                 },
                 "required": ["operation"]
             }
-
-    def _rules(self):
-        # code_editor 的 _op_xxx 是 (arg1, arg2)，两个位置参数都必须占位
-        return {op: [("path", None, True), ("content", None, True)] for op in self._handlers()}
 
     # _op_xxx 用 "错误："/"警告：" 前缀表示没执行成功，统一在这里转成失败结果，
     # 避免工具明明没改文件却回报 success=True。
     _FAIL_PREFIXES = ("错误：", "警告：")
 
+    # ── dict 参数 → 处理器的两个位置参数 ──
+    # 每个 _op_xxx 的签名都是 (arg1, arg2)，但 arg2 对不同操作含义不同：
+    # edit 要 "old <<<>>> new"，insert 要 "行号 内容"，find 要 "关键词 文件模式"。
+    # 旧实现统一拼成 (path, content)，于是模型按 schema 传 old_text/new_text、
+    # line_number、pattern 时全部落到空串上，拿到的是「格式: edit <文件>
+    # <old_text> <<<>>> <new_text>」——让它去猜一个 schema 里根本没有的分隔符。
+    def _positional(self, op: str, kw: dict):
+        def s(key):
+            v = kw.get(key)
+            if v is None:
+                return ""
+            return v if isinstance(v, str) else str(v)
+
+        first = s("path") or s("directory") or s("file_path")
+        directory = s("directory") or first
+        pattern = s("pattern")
+        # 兼容旧写法：早期调用方把整个“第二段”塞在 content 里
+        # （edit 传 "old <<<>>> new"、find 传 "关键词 *.py"）。
+        rest = s("content")
+
+        if op in ("create", "write", "append"):
+            return first, rest
+        if op == "edit":
+            if s("old_text") or s("new_text"):
+                return first, f"{s('old_text')} <<<>>> {s('new_text')}"
+            return first, rest
+        if op == "multi":
+            ops = kw.get("operations")
+            if ops is None:
+                return first, rest
+            if isinstance(ops, str):
+                return first, ops
+            return first, json.dumps(ops, ensure_ascii=False)
+        if op == "insert":
+            if s("line_number"):
+                return first, f"{s('line_number')} {s('content')}"
+            return first, rest
+        if op == "delete_lines":
+            if s("start_line") or s("end_line"):
+                return first, f"{s('start_line')} {s('end_line')}"
+            return first, rest
+        if op == "read_range":
+            if s("start_line") or s("end_line"):
+                return first, f"{s('start_line')} {s('end_line')}".strip()
+            return first, rest
+        if op == "context":
+            return first, s("line_number") or rest
+        if op == "diff":
+            return first, s("path2") or rest
+        if op == "diff_text":
+            if s("old_text") or s("new_text"):
+                return s("old_text"), s("new_text")
+            return s("path"), rest
+        if op in ("find", "regex", "callers"):
+            if pattern:
+                return directory, f"{pattern} {s('file_pattern')}".strip()
+            return directory, rest
+        if op in ("symbols", "todo"):
+            return directory, s("file_pattern") or rest
+        if op == "structure":
+            return directory, s("depth")
+        if op in ("stats", "diff_popup"):
+            return directory, ""
+        # imports / ast_info / syntax_check / check 只需要路径
+        return first, ""
+
     def execute(self, **kwargs):
-        result = super().execute(**kwargs)
-        if result.success and str(result.message or "").startswith(self._FAIL_PREFIXES):
-            return SkillResult(success=False, error=result.message)
+        op = str(kwargs.get("operation", "") or "").strip().lower()
+        op = self._OP_ALIASES.get(op, op)
+
+        if not op:
+            return SkillResult(success=False, error="缺少参数: operation")
+
+        handlers = self._handlers()
+        if op not in handlers:
+            return SkillResult(success=False, error=(
+                f"不支持的操作 '{op}'。支持: " + ", ".join(sorted(handlers))))
+
+        arg1, arg2 = self._positional(op, kwargs)
+        result = self._wrap(handlers[op](arg1, arg2))
+        message = str(result.message or result.error or "")
+        if message.startswith(self._FAIL_PREFIXES):
+            # 处理器已经把失败原因写在文本里，去掉重复的「错误：」前缀，
+            # 否则回执变成「[执行失败] 错误：文件已存在」
+            clean = message
+            for pref in self._FAIL_PREFIXES:
+                if clean.startswith(pref):
+                    clean = clean[len(pref):].strip()
+                    break
+            return SkillResult(success=False, error=clean)
         return result
 
     def _handlers(self):
@@ -135,8 +219,13 @@ Diff 弹窗:
         self.cli = cli
 
     def _norm(self, path: str) -> str:
+        """统一路径：去引号 → 展开 ~ → realpath。
+
+        realpath 会把 Windows 8.3 短名（ADMINI~1）展开成真实长名。回执里照抄
+        短名时，模型会把它当成正确路径继续用，而别的进程未必能解析短名。
+        """
         path = path.strip().strip('"').strip("'")
-        return os.path.normpath(os.path.expanduser(path))
+        return os.path.realpath(os.path.normpath(os.path.expanduser(path)))
 
     def _walk_files(self, directory: str, pattern: str = "*.py",
                     max_files: int = 200) -> List[str]:

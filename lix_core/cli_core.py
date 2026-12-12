@@ -804,10 +804,14 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             if not tool_calls:
                 return None
 
-            # 记录 assistant 的 FC 消息到历史
+            # 记录 assistant 的 FC 消息到历史。
+            # content 不能一律写 None：模型常常先讲一句「我先把目录改成 X」再发
+            # tool_calls，丢掉这句它下一轮就忘了自己说过什么，容易自相矛盾或重复解释。
+            raw_msg = data.get("raw_message") or {}
+            preamble = raw_msg.get("content") or data.get("content") or ""
             fc_history_entry = {
                 "role": "assistant",
-                "content": None,
+                "content": preamble or None,
                 "tool_calls": [{
                     "id": tc.get("id", ""),
                     "type": "function",

@@ -11,10 +11,10 @@
 
 ### file_manager：路径回显与未找到文案
 
-- 回显 8.3 短名（`C://Users//ADMINI~1//...`）会让模型把短名当成"正确路径"继续用。
+- 回显 8.3 短名（`C:/Users/ADMINI~1/...`）会让模型把短名当成"正确路径"继续用。
   `_resolve_cross_platform_path` 结尾统一走 `realpath`，回执里一律是长路径
-  （`C://Users//Administrator//...`）
-- `not_found(f"文件: {path}")` 拼出「文件: C://x不存在」——路径与「不存在」粘连，
+  （`C:/Users/Administrator/...`）
+- `not_found(f"文件: {path}")` 拼出「文件: C:/x不存在」——路径与「不存在」粘连，
   实测模型复述成 `missing.txt不存在`，下一轮拿它当新路径重试，白掉一轮请求。
   新增 `ToolResult.missing_path(kind, path)`，统一成「文件不存在: <完整路径>」，
   错误码为 `FILE_NOT_FOUND(201)`（不属于 1xx，不会误附 schema 提示）
@@ -40,12 +40,38 @@
   `test_trim_keeps_parallel_tool_calls_answered`（一条 assistant 带两个 tool_calls 时，
   切点落在两条回执中间也不能只留一条，否则必 400）
 
-### 实测结果（六个任务，共 29 次真实请求）
+### code_editor：结构化参数完全走不到处理器（严重）
+
+`_rules()` 把所有 24 个操作统一映射成 `(path, content)` 两个位置参数，于是
+`old_text` / `new_text` / `line_number` / `start_line` / `pattern` / `operations`
+全部落在空串上：
+
+- `edit` → 「格式: edit <文件> <old_text> <<<>>> <new_text>」（让模型猜 schema 里没有的分隔符）
+- `insert` → 「行号必须是整数」（行号根本没传进去）
+- `find` → 「请提供搜索关键词」；`delete_lines` → 「格式: delete_lines ...」
+- `multi`、`read_range`、`context`、`callers`、`structure`、`diff` 同理会走默认值
+
+改为按操作拼第二段：edit→`old <<<>>> new`、insert→`行号 内容`、find/regex/callers→
+`关键词 文件模式`、delete_lines→`起 止`、multi→`operations` 的 JSON、structure→`depth`；
+旧写法（把整段塞 `content`）保留兼容。schema 补 `path2`（diff 第二个文件）、`depth`。
+失败回执去掉重复的「错误：」前缀（原先回执是「[执行失败] 错误：文件已存在」）。
+`_norm()` 改走 `realpath`，回执不再回显 `ADMINI~1` 短名。
+
+### 历史：保留 tool_calls 之前的说明文本
+
+模型常常先说一句「我先把目录改成 X」再发 `tool_calls`，历史里那条 assistant 的
+`content` 被固定写成 `None`，这句解释直接丢失，下一轮容易自相矛盾或重复解释。
+改为从 `raw_message.content` 取回。
+
+### 实测结果（十个任务，共 39 次真实请求）
 
 - 协议校验全绿：无孤儿 `tool`、无重复 `user`、无 `_fc` 原文入库、无 `\r` 残留
 - 并行调用（一次回复 2 个 `tool_calls`）回执配对正确，历史 9 条无错位
 - 三类失败回执互不混淆：文件不存在 / 命令静默非零退出（带退出码）/ 命令抛异常（带回溯）
-- 测试 **574 → 579 passed / 29 skipped**（含 5 条新增）
+- `code_editor` 五步（create/edit/insert/read_range/find）全部按 schema 字段执行成功，
+  没有一步再出现「参数按 schema 传了却被说格式错」
+- 递归列表层级正确：同级文件与子目录对齐、子项比父项深一级
+- 测试 **574 → 586 passed / 29 skipped**（含 12 条新增）
 
 ### 版本号 9.0.0 → 9.1.0
 
