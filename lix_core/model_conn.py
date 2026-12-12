@@ -17,6 +17,10 @@ import os
 import requests
 from colorama import Fore, Style
 
+# FC 轮次里工具结果的回显前缀。_handle_fc_response 用它拼下一轮输入，
+# _build_messages_with_history 用它识别「这条 user 只是 tool 消息的回声」。
+TOOL_RESULT_PREFIX = "工具执行结果"
+
 try:
     from lix_core.config import get_system_config
 except Exception:
@@ -66,6 +70,46 @@ MODEL_CONTEXT_WINDOWS = {
     "baichuan": 192000, "chatglm": 32768,
 }
 
+
+def trim_history_for_window(history, max_history):
+    """按窗口裁剪历史，保证结果仍然是合法的 OpenAI 消息序列。
+
+    裸切片 history[-max_history:] 会切在 assistant(tool_calls) 与它的 role=tool
+    回执之间 —— 请求体里就出现没人认领的 tool 消息，真实端点直接 400
+    （"messages with role tool must be a response to a preceding message with
+    tool_calls"）。当前默认上限是 999999 掩盖了它，但任何把上限调小、或绕过
+    set_engine 直接构造 ModelConnection 的路径都会踩到。这里在切点做边界修复：
+
+      - 切点落在 tool 上 → 向前扩到发起这次调用的 assistant；扩不到就丢弃孤儿；
+      - 窗口首条是 assistant → 补一条前置 user（部分端点不接受首条为 assistant）；
+      - 窗口里一条 user 都没有 → 补回最初的 user 任务，模型才知道自己在做什么。
+    """
+    items = [m for m in (history or []) if isinstance(m, dict) and "role" in m]
+    try:
+        limit = int(max_history)
+    except (TypeError, ValueError):
+        return items
+    if limit <= 0 or limit >= len(items):
+        return items
+
+    start = len(items) - limit
+    # tool 回执必须紧跟着它的 assistant(tool_calls)，一起留下或一起走
+    while start > 0 and items[start].get("role") == "tool":
+        start -= 1
+    window = list(items[start:])
+    # 退到 0 仍是 tool：配对消息已不在历史里，孤儿留着必然 400
+    while window and window[0].get("role") == "tool":
+        window = window[1:]
+    if window and window[0].get("role") == "assistant" and start > 0:
+        # 只在前置确实是 user 时补。补一条 tool 进来就是新造一个孤儿。
+        prev = items[start - 1]
+        if prev.get("role") == "user":
+            window = [prev] + window
+    if window and not any(m.get("role") == "user" for m in window):
+        first_user = next((m for m in items if m.get("role") == "user"), None)
+        if first_user is not None:
+            window = [first_user] + window
+    return window
 
 class ModelConnection:
     """一个已配置模型 = 一条 OpenAI 格式连接。"""
@@ -124,6 +168,20 @@ class ModelConnection:
         # 思考标记（兼容深度思考模型）
         self.thinking_start_marker = "<think>"
         self.thinking_end_marker = "</think>"
+
+        # ── 线缆协议格式 ──
+        # openai_chat 是缺省值，走既有内联路径；其余格式交给 protocols 适配器。
+        try:
+            from lix_core.protocols import normalize_protocol
+            self.protocol = normalize_protocol(entry.get("protocol"))
+        except Exception:
+            self.protocol = "openai_chat"
+        raw_headers = entry.get("headers")
+        self.extra_headers = dict(raw_headers) if isinstance(raw_headers, dict) else {}
+        try:
+            self.thinking_budget = int(entry.get("thinking_budget") or 0)
+        except (TypeError, ValueError):
+            self.thinking_budget = 0
 
         if not self.api_key and not self.base_url:
             vprint(f"{Fore.YELLOW}模型 [{self.name}] 未配置 api_key/base_url{Style.RESET_ALL}")
@@ -232,6 +290,11 @@ class ModelConnection:
                 messages = self._build_messages_with_history(system_prompt, tool_result_text)
             else:
                 messages = self._build_messages_with_history(system_prompt, user_input)
+
+            # 非 OpenAI Chat 格式 → 交给协议适配器，下面的内联构造不再执行
+            # 用 getattr 兜底：绕过 __init__ 构造的实例（测试 / 热重载）不能在这里炸
+            if getattr(self, "protocol", "openai_chat") != "openai_chat":
+                return self._generate_by_protocol(messages, tools)
 
             body = {
                 "model": self.model,
@@ -394,6 +457,145 @@ class ModelConnection:
             return events()
         return r.json()
 
+    # ── 协议适配路径（非 OpenAI Chat 格式）──
+
+    def _thinking_payload(self):
+        """把思考挡位翻成各协议自己的字段。没有可下发的就返回 None。"""
+        if not getattr(self, "thinking", False):
+            return None
+        proto = getattr(self, "protocol", "openai_chat")
+        budget = getattr(self, "thinking_budget", 0)
+        if proto == "anthropic":
+            return ({"type": "enabled", "budget_tokens": budget}
+                    if budget > 0 else None)
+        if proto == "google":
+            return ({"thinkingBudget": budget}
+                    if budget > 0 else None)
+        if proto == "openai_responses":
+            level = getattr(self, "thinking_level", "")
+            return {"effort": level} if level else None
+        return None
+
+    def _generate_by_protocol(self, messages, tools):
+        """按 self.protocol 发请求。返回约定与 generate_response 完全一致：
+        纯文本字符串，或 {"_fc": true, "tool_calls": [...]} 的 JSON 字符串。"""
+        try:
+            from lix_core.protocols import get_adapter
+        except Exception as e:
+            return f"API 调用失败: 协议适配层不可用（{e}）"
+
+        adapter = get_adapter(getattr(self, "protocol", "openai_chat"))
+        thinking = self._thinking_payload()
+        max_tokens = self.max_output or None
+
+        on_delta = getattr(self, "stream_callback", None)
+        if on_delta is not None:
+            streamed = self._stream_by_protocol(
+                adapter, messages, tools, thinking, max_tokens, on_delta)
+            if streamed is not None:
+                return streamed
+
+        try:
+            url = adapter.build_url(self.base_url, self.model, stream=False)
+            headers = adapter.build_headers(self.api_key, getattr(self, "extra_headers", None))
+            body = adapter.build_body(self.model, messages, tools=tools,
+                                      max_tokens=max_tokens, stream=False,
+                                      thinking=thinking)
+            resp = requests.post(url, json=body, headers=headers, timeout=None)
+            if resp.status_code != 200:
+                return adapter.describe_error(resp.status_code, resp.text)
+            data = resp.json()
+        except requests.exceptions.ConnectionError:
+            return f"无法连接到 API 服务: {self.base_url}，请检查服务是否运行"
+        except Exception as e:
+            return f"API 调用失败: {str(e)}"
+
+        return self._wrap_protocol_result(adapter.parse_response(data))
+
+    def _stream_by_protocol(self, adapter, messages, tools, thinking, max_tokens, on_delta):
+        """流式路径。返回 None 表示流式不可用，调用方回落到非流式。"""
+        try:
+            url = adapter.build_url(self.base_url, self.model, stream=True)
+            headers = adapter.build_headers(self.api_key, getattr(self, "extra_headers", None))
+            body = adapter.build_body(self.model, messages, tools=tools,
+                                      max_tokens=max_tokens, stream=True,
+                                      thinking=thinking)
+            resp = requests.post(url, json=body, headers=headers, stream=True, timeout=None)
+        except Exception:
+            return None
+        if resp.status_code != 200:
+            return None
+
+        pieces, reasoning = [], []
+        calls = []
+        try:
+            for ev in adapter.iter_stream(resp.iter_lines()):
+                if ev.type == "text":
+                    pieces.append(ev.text)
+                    try:
+                        on_delta(ev.text)
+                    except Exception:
+                        pass
+                elif ev.type == "reasoning":
+                    reasoning.append(ev.text)
+                elif ev.type == "tool_call" and ev.tool_call is not None:
+                    calls.append(ev.tool_call)
+                elif ev.type == "error":
+                    return adapter.describe_error(0, ev.error)
+        except Exception:
+            pass
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+        if reasoning:
+            self._output_thinking("".join(reasoning))
+
+        text = "".join(pieces)
+        if calls:
+            # 这一轮其实是工具调用：已流出的文字作废，让调用方清屏
+            try:
+                on_delta(None)
+            except Exception:
+                pass
+            pseudo = {"choices": [{"message": {
+                "role": "assistant", "content": text,
+                "tool_calls": [c.to_openai() for c in calls]},
+                "finish_reason": "tool_calls"}]}
+            from lix_core.fc_tools import parse_fc_response
+            fc_calls = parse_fc_response(pseudo)
+            if fc_calls:
+                return json.dumps({
+                    "_fc": True,
+                    "tool_calls": fc_calls,
+                    "raw_message": pseudo["choices"][0]["message"],
+                }, ensure_ascii=False)
+        return text
+
+    def _wrap_protocol_result(self, result):
+        """LLMResult → generate_response 的返回约定。"""
+        if result.reasoning:
+            self._output_thinking(result.reasoning)
+        if result.input_tokens:
+            try:
+                self.last_prompt_tokens = int(result.input_tokens)
+            except (TypeError, ValueError):
+                pass
+        if result.tool_calls:
+            from lix_core.fc_tools import parse_fc_response
+            pseudo = result.to_openai_response()
+            fc_calls = parse_fc_response(pseudo)
+            if fc_calls:
+                return json.dumps({
+                    "_fc": True,
+                    "tool_calls": fc_calls,
+                    "raw_message": pseudo["choices"][0]["message"],
+                }, ensure_ascii=False)
+        text = result.text or ""
+        return self._process_thinking_content(text) if text else ""
+
     def _build_messages_with_history(self, system_prompt, user_input):
         """构建包含历史记录的消息列表（支持 FC tool 消息）"""
         messages = []
@@ -403,7 +605,8 @@ class ModelConnection:
             messages.append({"role": "system", "content": clean_prompt})
 
         if self.shared_conversation_history is not None:
-            for msg in self.shared_conversation_history[-self.max_history:]:
+            for msg in trim_history_for_window(self.shared_conversation_history,
+                                                  getattr(self, "max_history", 0)):
                 if not isinstance(msg, dict) or "role" not in msg:
                     continue
 
@@ -432,7 +635,20 @@ class ModelConnection:
 
         if user_input:
             clean_input = user_input.encode("utf-8", "replace").decode("utf-8")
-            messages.append({"role": "user", "content": clean_input})
+            # 首轮 process_conversation 已经把同样这句 user 写进历史了；
+            # 再 append 一次就会让每次请求都带两条一模一样的 user（实测多 300 字/轮，
+            # 且模型容易把重复的话当成新指令）。只在内容不同时才追加。
+            last = messages[-1] if messages else None
+            duplicated_user = (isinstance(last, dict) and last.get("role") == "user"
+                               and last.get("content") == clean_input)
+            # FC 轮次同理：_handle_fc_response 已经把结果写进 role=tool 消息，
+            # 它返回的 "工具执行结果:..." 只是给循环用的回显。再append成user，
+            # 模型就会把同一份结果读两遍（实测读文件回执 148 字 → 请求里 320 字，
+            # 冗余 86%，模型会误以为发生了两次调用）。tool 消息已是最新事实，不重复投递。
+            echoed_tool_result = (isinstance(last, dict) and last.get("role") == "tool"
+                                  and clean_input.startswith(TOOL_RESULT_PREFIX))
+            if not duplicated_user and not echoed_tool_result:
+                messages.append({"role": "user", "content": clean_input})
 
         return messages
 

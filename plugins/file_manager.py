@@ -21,18 +21,25 @@ _ROOT_RE = re.compile(r'^/root(/.*)?$')
 
 
 def _resolve_cross_platform_path(path: str) -> str:
-    """把模型给出的路径归一化到当前平台后再转绝对路径。"""
+    """把模型给出的路径归一化到当前平台后再转绝对路径。
+
+    结尾统一走 realpath：Windows 的 8.3 短名（ADMINI~1、PROGRA~1）会被展开成
+    真实长名。回执里如果照抄短名，模型下一轮会拿短名当"正确路径"继续用，
+    而短名在别的 shell / 别的进程里未必能解析（实测 8.3 短名在部分工具里
+    直接失败），也没有可读性。
+    """
     if os.name == 'nt' and path:
         p = path.replace('\\', '/')
         m = _HOME_OR_USER_RE.match(p)
         if m:
             rest = (m.group(1) or '').lstrip('/')
-            return os.path.join(os.path.expanduser('~'), rest)
-        m = _ROOT_RE.match(p)
-        if m:
-            rest = (m.group(1) or '').lstrip('/')
-            return os.path.join(os.path.expanduser('~'), rest)
-    return os.path.abspath(path)
+            path = os.path.join(os.path.expanduser('~'), rest)
+        else:
+            m = _ROOT_RE.match(p)
+            if m:
+                rest = (m.group(1) or '').lstrip('/')
+                path = os.path.join(os.path.expanduser('~'), rest)
+    return os.path.realpath(os.path.abspath(path))
 
 # 添加项目根目录到 path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -124,7 +131,7 @@ class Liugin(LiuginSkill):
                 "content": {"type": "string", "description": "写入/追加的内容（write、append 必填）"},
                 "destination": {"type": "string", "description": "目标路径（copy、move 必填）"},
                 "pattern": {"type": "string", "description": "文件名匹配模式，如 *.py（list、search 用）"},
-                "recursive": {"type": "boolean", "description": "是否递归（delete 用）", "default": False}
+                "recursive": {"type": "boolean", "description": "list 时递归展开子目录；delete 时递归删除", "default": False}
             },
             "required": ["operation"]
         }
@@ -176,6 +183,8 @@ class Liugin(LiuginSkill):
                 elif operation == "list":
                     if pattern:
                         parts += ["-p", pattern]
+                    if recursive:
+                        parts.append("-r")
                 elif operation == "delete":
                     if recursive:
                         parts.append("-r")
@@ -238,21 +247,26 @@ class Liugin(LiuginSkill):
         return parts
 
     def _op_list(self, args: List[str]):
-        path, pattern = ".", None
+        path, pattern, recursive = ".", None, False
         i = 0
         while i < len(args):
             if args[i] == "-p" and i + 1 < len(args):
                 pattern = args[i + 1]; i += 1
+            elif args[i] == "-r":
+                recursive = True
             elif not args[i].startswith("-"):
                 path = args[i]
             i += 1
 
         path = _resolve_cross_platform_path(path)
         if not os.path.isdir(path):
-            return ToolResult.not_found(f"目录: {path}")
+            return ToolResult.missing_path("目录", path)
 
-        items = []
         try:
+            if recursive:
+                return self._list_recursive(path, pattern)
+
+            items = []
             for item in os.listdir(path):
                 full = os.path.join(path, item)
                 if pattern and not Path(item).match(pattern):
@@ -268,9 +282,9 @@ class Liugin(LiuginSkill):
             dirs = sum(1 for x in items if x[0] == 'dir')
             files = len(items) - dirs
 
-            result = [f" {path}", "─" * 50]
+            result = [f"{path}", "─" * 50]
             for t, name, size in items[:100]:
-                result.append(f"  {'' if t == 'dir' else ''} {name}{'/' if t == 'dir' else f'  ({size})'}")
+                result.append(f"  {name}{'/' if t == 'dir' else f'  ({size})'}")
             if len(items) > 100:
                 result.append(f"  ... 还有 {len(items) - 100} 项")
             result.append("─" * 50)
@@ -278,6 +292,51 @@ class Liugin(LiuginSkill):
             return ToolResult.ok('\n'.join(result), tool_name="file_manager")
         except Exception as e:
             return ToolResult.fail(str(e), ErrorCode.EXEC_FAILED, tool_name="file_manager")
+
+    def _list_recursive(self, path: str, pattern=None):
+        """递归列目录。
+
+        之前 list 收到 recursive=true 也只是忽略它，子目录只显示成一行，
+        模型要看 tests/ 里的文件就得换 cmd_executor 跑 dir /s /b，多花一轮。
+        """
+        rows: List[str] = []
+        dirs = files = 0
+        truncated = False
+        for root, subdirs, filenames in os.walk(path):
+            subdirs.sort()
+            filenames.sort()
+            rel = os.path.relpath(root, path)
+            depth = 0 if rel == "." else len(rel.split(os.sep))
+            if rel != ".":
+                # 目录按 depth 缩进、文件按 depth+1 缩进：这样文件和它的父目录
+                # 差一级，同级的文件与子目录对齐。旧版目录写成 depth-1，结果是
+                # 「文件比父目录深两格」，看起来像挂错了层级。
+                rows.append(f"{'  ' * depth}{os.path.basename(root)}/")
+                dirs += 1
+            for fn in filenames:
+                if pattern and not Path(fn).match(pattern):
+                    continue
+                full = os.path.join(root, fn)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    size = 0
+                size_str = f"{size/1024:.1f}KB" if size > 1024 else f"{size}B"
+                rows.append(f"{'  ' * (depth + 1)}{fn}  ({size_str})")
+                files += 1
+                if len(rows) >= 300:
+                    truncated = True
+                    break
+            if truncated:
+                break
+
+        out = [f"{path}  (递归)", "─" * 50]
+        out.extend(rows)
+        if truncated:
+            out.append("  ... 条目超过 300，已截断")
+        out.append("─" * 50)
+        out.append(f"共 {dirs} 个文件夹, {files} 个文件")
+        return ToolResult.ok('\n'.join(out), tool_name="file_manager")
 
     def _op_read(self, args: List[str]):
         if not args:
@@ -295,7 +354,7 @@ class Liugin(LiuginSkill):
             i += 1
 
         if not os.path.isfile(file_path):
-            return ToolResult.not_found(f"文件: {file_path}")
+            return ToolResult.missing_path("文件", file_path)
 
         size = os.path.getsize(file_path)
         if size > 10 * 1024 * 1024:
@@ -355,7 +414,7 @@ class Liugin(LiuginSkill):
         if content is None:
             return ToolResult.missing("内容 (-c 参数)")
         if not os.path.isfile(fp):
-            return ToolResult.not_found(f"文件: {fp}")
+            return ToolResult.missing_path("文件", fp)
         with open(fp, 'a', encoding='utf-8') as f:
             f.write(content)
         msg = f"已追加: {fp}"
@@ -369,7 +428,7 @@ class Liugin(LiuginSkill):
             return ToolResult.missing("源和目标路径")
         src, dst = _resolve_cross_platform_path(args[0]), _resolve_cross_platform_path(args[1])
         if not os.path.exists(src):
-            return ToolResult.not_found(f"源: {src}")
+            return ToolResult.missing_path("源文件", src)
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         if os.path.isfile(src):
             shutil.copy2(src, dst)
@@ -382,7 +441,7 @@ class Liugin(LiuginSkill):
             return ToolResult.missing("源和目标路径")
         src, dst = _resolve_cross_platform_path(args[0]), _resolve_cross_platform_path(args[1])
         if not os.path.exists(src):
-            return ToolResult.not_found(f"源: {src}")
+            return ToolResult.missing_path("源文件", src)
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         shutil.move(src, dst)
         return ToolResult.ok(f"已移动:\n  {src}\n  → {dst}", tool_name="file_manager")
@@ -393,7 +452,7 @@ class Liugin(LiuginSkill):
         path = _resolve_cross_platform_path(args[0])
         recursive = "-r" in args
         if not os.path.exists(path):
-            return ToolResult.not_found(f"路径: {path}")
+            return ToolResult.missing_path("路径", path)
         if os.path.isfile(path):
             os.remove(path)
             return ToolResult.ok(f"已删除文件: {path}", tool_name="file_manager")
@@ -421,7 +480,7 @@ class Liugin(LiuginSkill):
             i += 1
 
         if not os.path.isdir(directory):
-            return ToolResult.not_found(f"目录: {directory}")
+            return ToolResult.missing_path("目录", directory)
 
         results = []
         for root, dirs, files in os.walk(directory):
@@ -454,7 +513,7 @@ class Liugin(LiuginSkill):
             return ToolResult.missing("路径")
         path = _resolve_cross_platform_path(args[0])
         if not os.path.exists(path):
-            return ToolResult.not_found(f"路径: {path}")
+            return ToolResult.missing_path("路径", path)
 
         stat = os.stat(path)
         result = [

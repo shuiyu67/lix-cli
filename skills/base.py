@@ -54,6 +54,10 @@ class SkillResult:
     message: str = ""
     error: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # 与 lix_core.tool_result.ErrorCode 对齐（不 import，避免 skills 反向依赖）：
+    # 0=成功 1xx=参数类 2xx=资源类 3xx=执行类。上层按它决定回执措辞，
+    # 丢了就会被一律当成"执行失败"，参数错误也就没法提示模型改格式。
+    error_code: int = 0
     
     def __str__(self) -> str:
         if self.success:
@@ -279,7 +283,7 @@ class LiuginSkill(Skill):
         """
         error = self._validate_parameters(**kwargs)
         if error:
-            return SkillResult(success=False, error=error)
+            return SkillResult(success=False, error=error, error_code=100)
         return self._wrap(self.execute(**kwargs))
 
     def _cmd(self, args: str, fields: List[str]) -> str:
@@ -310,7 +314,8 @@ class LiuginSkill(Skill):
             if result.success:
                 return SkillResult(success=True, message=str(getattr(result, 'data', '') or ''))
             return SkillResult(success=False,
-                               error=result.error_message or str(getattr(result, 'data', '') or '执行失败'))
+                               error=result.error_message or str(getattr(result, 'data', '') or '执行失败'),
+                               error_code=int(getattr(result, 'error_code', 0) or 0))
         return SkillResult(success=True, message=str(result if result is not None else "执行完成"))
 
     @staticmethod

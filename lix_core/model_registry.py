@@ -295,6 +295,58 @@ def remove_model(name):
 
 # ── 连通性测试（添加模型流程的「测试链接」步骤）──
 
+def _test_by_protocol(entry, protocol, timeout=12):
+    """非 OpenAI Chat 格式的连通性探测。
+
+    这些端点没有统一的 /models 列表口，所以只发一次 max_tokens=1 的最小请求，
+    返回 200 且能被适配器解析即视为连通。
+    """
+    import time
+    result = {
+        "ok": False, "latency_ms": 0, "models_ok": False, "chat_ok": False,
+        "model_count": 0, "model_found": None, "models": [], "error": "", "hint": "",
+    }
+    started = time.time()
+    try:
+        import requests
+        from lix_core.protocols import get_adapter
+    except Exception as e:
+        result["error"] = f"缺少依赖: {e}"
+        return result
+
+    base = (entry.get("base_url") or "").strip().rstrip("/")
+    key = (entry.get("api_key") or "").strip()
+    model = (entry.get("model") or "").strip()
+    extra = entry.get("headers") if isinstance(entry.get("headers"), dict) else None
+    if not model:
+        result["error"] = "model 为空，无法验证"
+        return result
+
+    adapter = get_adapter(protocol)
+    result["hint"] = f"{protocol} 格式：直接发最小请求探测（该格式无 /models 口）"
+    try:
+        url = adapter.build_url(base, model, stream=False)
+        headers = adapter.build_headers(key, extra)
+        body = adapter.build_body(
+            model, [{"role": "user", "content": "ping"}],
+            max_tokens=1, stream=False)
+        r = requests.post(url, json=body, headers=headers, timeout=timeout)
+        result["latency_ms"] = int((time.time() - started) * 1000)
+        if r.status_code == 200:
+            result["chat_ok"] = True
+            result["ok"] = True
+            try:
+                adapter.parse_response(r.json())
+            except Exception:
+                pass
+        else:
+            result["error"] = adapter.describe_error(r.status_code, r.text)
+    except Exception as e:
+        result["latency_ms"] = int((time.time() - started) * 1000)
+        result["error"] = f"{protocol} 探测失败: {type(e).__name__}: {e}"
+    return result
+
+
 def test_model_connection(entry, timeout=12):
     """按 OpenAI 兼容协议实测一个模型条目，返回结构化结果。
 
@@ -321,6 +373,15 @@ def test_model_connection(entry, timeout=12):
         return result
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")].rstrip("/")
+
+    # 非 OpenAI Chat 格式没有 /models 这种统一探测口，直接用适配器发一次最小请求
+    try:
+        from lix_core.protocols import normalize_protocol
+        _proto = normalize_protocol(entry.get("protocol"))
+    except Exception:
+        _proto = "openai_chat"
+    if _proto != "openai_chat":
+        return _test_by_protocol(entry, _proto, timeout)
 
     headers = {"Content-Type": "application/json"}
     if key:

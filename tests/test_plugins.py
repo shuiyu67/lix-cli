@@ -642,3 +642,160 @@ class TestCoreImports:
         mod = importlib.util.module_from_spec(spec)
         # 不执行，只检查语法
         assert spec is not None
+
+
+class TestFileManagerRecursive:
+    """list 曾经无视 recursive=true，子目录只显示一行，模型得换 dir /s /b 才看得到。"""
+
+    @pytest.fixture
+    def fm(self):
+        mod = load_module("file_manager", os.path.join(PLUGINS_DIR, "file_manager.py"))
+        return plugin_class(mod)()
+
+    def _tree(self, tmp_path):
+        (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        sub = tmp_path / "tests"
+        sub.mkdir()
+        (sub / "test_calc.py").write_text("assert 1\n")
+        deep = sub / "unit"
+        deep.mkdir()
+        (deep / "test_deep.py").write_text("assert 2\n")
+        return tmp_path
+
+    def test_recursive_lists_nested_files(self, fm, tmp_path):
+        root = self._tree(tmp_path)
+        out = as_text(fm.execute(operation="list", path=str(root), recursive=True))
+        assert "calc.py" in out
+        assert "test_calc.py" in out, out
+        assert "test_deep.py" in out, out
+
+    def test_non_recursive_still_flat(self, fm, tmp_path):
+        root = self._tree(tmp_path)
+        out = as_text(fm.execute(operation="list", path=str(root)))
+        assert "calc.py" in out
+        assert "test_calc.py" not in out, "非递归时不应展开子目录"
+
+    def test_recursive_reports_counts(self, fm, tmp_path):
+        root = self._tree(tmp_path)
+        out = as_text(fm.execute(operation="list", path=str(root), recursive=True))
+        assert "个文件夹" in out and "个文件" in out
+
+    def test_recursive_respects_pattern(self, fm, tmp_path):
+        root = self._tree(tmp_path)
+        out = as_text(fm.execute(operation="list", path=str(root),
+                                 recursive=True, pattern="test_*.py"))
+        assert "test_calc.py" in out and "test_deep.py" in out
+        # 注意 "calc.py" 是 "test_calc.py" 的子串，必须连缩进与括号一起判
+        assert "  calc.py  (" not in out
+
+    def test_recursive_indent_matches_parent(self, fm, tmp_path):
+        """递归树的缩进必须比父目录深一级。
+
+        旧版目录用 depth-1、文件用 depth+1，文件比自己的父目录还深两格，
+        模型读出来的挂载关系是错的。
+        """
+        root = self._tree(tmp_path)
+        out = as_text(fm.execute(operation="list", path=str(root), recursive=True))
+        lines = {ln.strip(): ln for ln in out.split("\n") if ln.strip()}
+        sub_indent = len(lines["tests/"]) - len(lines["tests/"].lstrip())
+        calc_indent = len(lines["calc.py  (22B)"]) - len(lines["calc.py  (22B)"].lstrip()) if "calc.py  (22B)" in lines else None
+        inner_indent = len(lines["unit/"]) - len(lines["unit/"].lstrip())
+        deep_line = next(ln for k, ln in lines.items() if k.startswith("test_deep.py"))
+        deep_indent = len(deep_line) - len(deep_line.lstrip())
+        assert sub_indent == 2, out
+        assert inner_indent == 4, out
+        assert deep_indent == 6, out
+        if calc_indent is not None:
+            assert calc_indent == 2, out
+
+
+def _short_path(path):
+    """取 Windows 8.3 短路径；非 Windows / 未开启短名时返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 260) == 0:
+            return None
+        return buf.value
+    except Exception:
+        return None
+
+
+def test_missing_path_receipt_keeps_path_readable():
+    """回执不能写成「文件: C:////x不存在」。
+
+    「:」后面直接接「不存在」，模型会把「不存在」当成路径的一部分，实测复述成
+    `missing.txt不存在`，下一轮拿它当新路径继续试，白掉一轮请求。
+    """
+    mod = load_module("file_manager", os.path.join(PLUGINS_DIR, "file_manager.py"))
+    fm = plugin_class(mod)()
+    out = as_text(fm.execute(operation="read", path=os.path.join(PROJECT_ROOT, "no_such_zzz.txt")))
+    assert "文件不存在: " in out, out
+    assert "不存在\n" in out or out.rstrip().endswith("no_such_zzz.txt"), out
+
+
+def test_short_path_echo_expanded():
+    """8.3 短名（ADMINI~1）会被原样回显给模型，模型会拿它当正确路径继续用。"""
+    short = _short_path(PROJECT_ROOT)
+    if not short or short.lower() == PROJECT_ROOT.lower():
+        pytest.skip("当前卷未启用 8.3 短名，无法构造短路径")
+    mod = load_module("file_manager", os.path.join(PLUGINS_DIR, "file_manager.py"))
+    fm = plugin_class(mod)()
+    out = as_text(fm.execute(operation="list", path=short))
+    assert os.path.realpath(PROJECT_ROOT) in out, out
+    assert "~1" not in out, out
+
+
+def test_no_duplicate_test_definitions():
+    """同一个测试模块里重复定义同名类/函数，后面的会静默覆盖前面的。
+
+    实际发生过：tests/test_plugins.py 里 TestFileManagerRecursive 被整段粘贴
+    两遍，前 4 个用例一条都没跑，通过数却看不出来。
+    """
+    import ast
+    dupes = []
+    tests_dir = os.path.dirname(os.path.abspath(__file__))
+    for name in sorted(os.listdir(tests_dir)):
+        if not name.endswith(".py") or name == os.path.basename(__file__):
+            continue
+        path = os.path.join(tests_dir, name)
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read())
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for scope in [tree] + [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
+            seen = {}
+            for node in scope.body:
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    if node.name.startswith("Test") or node.name.startswith("test_"):
+                        seen.setdefault(node.name, []).append(node.lineno)
+            for n, lines in seen.items():
+                if len(lines) > 1:
+                    dupes.append(f"{name}: {n} 定义了 {len(lines)} 次 (行 {lines})")
+    assert not dupes, "重复定义会导致静默丢用例：\n" + "\n".join(dupes)
+
+
+def test_cmd_output_decoded_from_gbk():
+    """中文 Windows 的 cmd 输出是 GBK，写死 utf-8 会变成乱码，模型读不懂错误原因。"""
+    mod = load_module("cmd_executor", os.path.join(PLUGINS_DIR, "cmd_executor.py"))
+    raw = "'xxx' 不是内部或外部命令，也不是可运行的程序".encode("gbk")
+    assert mod._decode(raw) == "'xxx' 不是内部或外部命令，也不是可运行的程序"
+
+
+def test_cmd_output_decoded_from_utf8():
+    mod = load_module("cmd_executor", os.path.join(PLUGINS_DIR, "cmd_executor.py"))
+    assert mod._decode("中文 UTF-8".encode("utf-8")) == "中文 UTF-8"
+
+
+def test_cmd_output_decoded_from_gbk():
+    """中文 Windows 的 cmd 输出是 GBK，写死 utf-8 会变成乱码，模型读不懂错误原因。"""
+    mod = load_module("cmd_executor", os.path.join(PLUGINS_DIR, "cmd_executor.py"))
+    raw = "'xxx' 不是内部或外部命令，也不是可运行的程序".encode("gbk")
+    assert mod._decode(raw) == "'xxx' 不是内部或外部命令，也不是可运行的程序"
+
+
+def test_cmd_output_decoded_from_utf8():
+    mod = load_module("cmd_executor", os.path.join(PLUGINS_DIR, "cmd_executor.py"))
+    assert mod._decode("中文 UTF-8".encode("utf-8")) == "中文 UTF-8"

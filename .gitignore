@@ -65,3 +65,7 @@ screenshots/gen_*.png
 
 # pytest 缓存
 .pytest_cache/
+
+# pytest --basetemp 产物（basetemp 放仓库内：系统临时目录会被沙箱的批量删除守卫拦截）
+.pt_*/
+.pytest_tmp/

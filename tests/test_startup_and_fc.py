@@ -297,3 +297,13 @@ class TestVerboseGate:
         monkeypatch.setattr(sys, "argv", ["ai_cli.py", "-v"])
         vb.vprint("should appear")
         assert "should appear" in capsys.readouterr().out
+
+
+def test_del_on_half_initialized_object_is_silent(capsys):
+    """半初始化对象（测试替身）销毁时曾抛 AttributeError，被解释器打成噪音。"""
+    from lix_core.cli_core import AICLI
+
+    obj = object.__new__(AICLI)
+    obj.__del__()                      # 不应抛
+    captured = capsys.readouterr()
+    assert "清理资源" not in captured.out, "析构不该往 stdout 打印"

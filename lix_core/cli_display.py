@@ -409,7 +409,7 @@ class DisplayMixin:
             ('/model add', '交互式新增 OpenAI 模型'),
             ('/model rm <名称>', '删除已配置的模型'),
             ('/fc [reset]', '查看/清除 FC 能力探测缓存'),
-            ('/safe', '切换安全模式 (普通→人工→无限制)'),
+            ('/safe', '切换安全模式 (规则确认→人工→无限制)'),
             ('/diff', '切换 diff 显示模式 (弹窗/主终端)'),
             ('/notify', '切换任务完成通知 (开/关)'),
             ('/scheduler 或 /remind', '管理定时任务'),

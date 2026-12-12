@@ -6,6 +6,15 @@ import threading
 from typing import Optional
 from colorama import Fore, Style
 
+# 「是否已交付」的完成信号。_DONE_WORDS 只有 6 个词，实测「全部完成」不在表内，
+# 导致每次正常交付都可能被追问一次。改成正则覆盖常见完成表述。
+import re as _re
+_NUDGE_DONE_RE = _re.compile(
+    r"已完成|已经完成|全部完成|均已完成|完成了|搞定|已成功|成功了|通过了|"
+    r"完毕|已生成|已创建|已写入|已读取|已运行|已保存|已删除|已修改|"
+    r"输出为|返回[:：]|结果[:：]|如下[:：]|见下|已就绪"
+)
+
 from .constants import TEXTUAL_AVAILABLE, VERSION
 from .config import get_system_config, set_system_config, logger
 from .cli_base import BaseAICLI
@@ -31,6 +40,36 @@ PLAN_MODE_SYSTEM_APPEND = """
 - 完成计划后停止，等待用户输入 /build 批准执行，或继续追问以完善计划。不要自行开始修改。"""
 
 
+def _env_context_text() -> str:
+    """工作目录 / 操作系统 / 日期 / 安全模式。
+
+    模型看不到环境就只能猜：实测会写出不存在的绝对路径，日期类任务也无从
+    判断"今天"。这是模块级函数，不依赖 self，便于 _build_system_prompt 被
+    轻量替身调用时也能注入。
+    """
+    import datetime
+    import os
+    import platform
+
+    lines = ["# 运行环境"]
+    try:
+        lines.append(f"- 工作目录: {os.getcwd()}")
+    except OSError:
+        pass
+    try:
+        lines.append(
+            f"- 操作系统: {platform.system()} {platform.release()} ({platform.machine()})")
+    except Exception:
+        pass
+    lines.append(f"- 日期: {datetime.date.today().isoformat()}")
+    try:
+        lines.append(f"- 安全模式: {get_safety().get_mode_name()}")
+    except Exception:
+        pass
+    lines.append("- 相对路径基于工作目录；向用户交付文件时给绝对路径。")
+    return "\n".join(lines)
+
+
 class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, HistoryMixin, PluginMarketMixin):
     """AI CLI主程序 - 组合所有 Mixin"""
 
@@ -39,6 +78,14 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                     "修改", "创建", "打开", "先看", "检查", "跑一下", "跑下",
                     "可以用", "建议用", "看一下", "查一下", "读一下", "改一下", "写一下")
     _DONE_WORDS = ("已完成", "已经完成", "执行结果", "运行结果", "结果是", "已完成如下")
+    # 计划语气：只有真的要动手、还没动手时才催（"我将/我先/接下来…"）。
+    # 旧逻辑只要求"工具名 + 动作词（调用/执行/查看…）"，而完成总结里提到工具名
+    # 和执行过程是极自然的事 —— 实测「全部完成，逐项核对…cmd_executor…[执行失败]」
+    # 被判成「只说不做」，多烧一次请求并告诉模型「你没给答案」（与事实相反）。
+    _PLAN_MARKERS = ("我将", "我会", "我先", "我这就", "我马上", "让我", "接下来",
+                     "下一步", "准备", "打算", "现在去", "先去", "再去", "正要")
+    # 完成信号：出现即视为已交付，不再催。正则比词表宽，避免"全部完成"漏网。
+    _DONE_PATTERN = _NUDGE_DONE_RE
 
     # ── 深度思考处理 ──
 
@@ -108,7 +155,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 9. **网络工具** - 使用 network_tools 进行 HTTP 请求和网络诊断
 10. **AI 联网搜索** - 使用 ai_search 搜索实时信息
 
-你在说话时可以适当加上'nyan'来表现可爱性格，但不要过度使用。"""
+工具调用在同一轮内自动循环：工具执行结果会回传给你继续处理，
+直到你不再调用工具或任务完成；中间不需要重新询问用户。"""
 
         # 固定协作规则（不猜 / 不吹 / 不超范围）——放在系统提示最前面，优先级最高
         try:
@@ -120,6 +168,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 AGENT_RULES = ""
         if AGENT_RULES:
             base_prompt = f"{AGENT_RULES}\n\n{base_prompt}"
+
+        # ── 运行环境：模型不知道自己在哪台机器、什么日期，会瞎猜路径和时间 ──
+        env_ctx = _env_context_text()
+        if env_ctx:
+            base_prompt = f"{base_prompt}\n\n{env_ctx}"
 
         # ── 纯 FC 模式：工具调用统一走 OpenAI function calling，
         #     提示词里不再教任何 JSON 协议，避免模型"写 JSON 当执行"。
@@ -182,7 +235,6 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             return "当前没有可用的工具."
 
         prompts = []
-        prompts.append("可用的工具列表：\n")
 
         plugins = []
         skills = []
@@ -193,34 +245,36 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             else:
                 plugins.append(tool)
 
-        if plugins:
-            # 工具名清单（纯 JSON 模式：不发送 FC schema，模型按 action JSON 调用）。
-            # 只列名字 + 由 tool_search 提供用法，避免重复曝光、省 token。
-            names = ", ".join(t.get('name', '') for t in plugins)
+        # FC 模式下 tools 数组已经带 name / description / parameters，
+        # 这里只留一张名字地图。旧版把 24 条描述逐条复述一遍（约 1400 字 ≈ 800 token），
+        # 与 tools 完全重复，且 code_editor / bookmark_manager / snippet_manager
+        # 的描述本身就是「xxx 工具」这种零信息句，模型读到等于没读。
+        names = ", ".join(t.get('name', '') for t in (plugins + skills) if t.get('name'))
+        if names:
             prompts.append(
-                "## 内置工具（纯 JSON 模式：不发送 function calling 的 tools schema，"
-                "模型按下方 JSON 格式直接调用，调用前请先用 tool_search 查询其详细用法与示例）\n"
-                f"工具名: {names}\n"
+                "## 工具名清单（参数定义见 tools；不确定用法时先用 tool_search 查 schema 与示例）\n"
+                f"{names}"
+            )
+
+        # 纯 JSON 降级路径才需要调用格式说明；下发了 tools 走 FC，这段用不上。
+        if plugins:
+            prompts.append(
+                "\n## 内置工具（纯 JSON 模式）\n"
                 '调用格式: {"action": "use_tool", "tool": "工具名", '
                 '"arguments": {"字段名": "值"}}\n'
                 "arguments 必须是 JSON 对象，字段名照抄 tool_search 返回的 schema；"
                 "不要写成字符串。工具返回参数类错误时，按错误里附带的 schema 修正后重试一次。"
             )
 
-        if skills:
-            prompts.append("\n## 扩展技能（已加载详细指令）：")
-            for tool in skills:
-                tool_name = tool.get('name', '')
-                tool_desc = tool.get('description', '')
-                prompts.append(f"\n### {tool_name}")
-                prompts.append(f"描述: {tool_desc}")
-                instance = tool.get('instance')
-                if instance:
-                    instructions = getattr(instance, 'instructions', '')
-                    if instructions:
-                        if len(instructions) > 2000:
-                            instructions = instructions[:2000] + "\n...(内容已截断)"
-                        prompts.append(f"\n{instructions}")
+        # 只有带独有 instructions 的技能才值得占位。目前 24 个工具全为空，
+        # 空 section 留着只会让模型去找一张不存在的表（旧版标题下面就是空行）。
+        for tool in skills:
+            instructions = getattr(tool.get('instance'), 'instructions', '')
+            if not instructions:
+                continue
+            if len(instructions) > 2000:
+                instructions = instructions[:2000] + "\n...(内容已截断)"
+            prompts.append(f"\n### {tool.get('name', '')}\n{instructions}")
 
         if self.is_clawli_mode:
             prompts.append("\n## Clawli 远程模式专属工具：")
@@ -289,11 +343,15 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
     def _should_nudge(self, text):
         """模型是否"只描述计划、没真调用工具"。
 
-        判定条件（全部满足才催，避免误伤普通问答）：
+        判定条件（全部满足才催，宁可漏催不可误催）：
           1. 正文里出现了具体工具名
-          2. 出现了动作词（调用/执行/查看…）
-          3. 不是在汇报结果
+          2. 出现了"要动手"的语气（我将/我先/接下来/让我…）
+          3. 没有任何完成信号（完成/成功/通过/输出…）
           4. 不是以问句结尾（"需要我调用 xx 吗？" 属于正常澄清）
+
+        旧版第 2 条用动作词（调用/执行/查看/创建…），而交付总结里描述"我用
+        cmd_executor 执行了…"是极自然的写法，实测把完成汇报判成了只说不做，
+        多烧一次请求且向模型谎报"没有给出最终答案"。
         """
         if not text or not isinstance(text, str):
             return False
@@ -305,14 +363,18 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             return False
         if not any(n in text for n in names):
             return False
-        if not any(v in text for v in self._NUDGE_VERBS):
+        if not any(m in text for m in self._PLAN_MARKERS):
             return False
         if any(w in text for w in self._DONE_WORDS):
             return False
+        try:
+            if self._DONE_PATTERN.search(text):
+                return False
+        except Exception:
+            pass
         if text.rstrip().endswith(("？", "?")):
             return False
         return True
-
     def _nudge_prompt(self):
         """追问：把"我打算…"逼成真正的 function calling 调用"""
         return (
@@ -786,8 +848,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
                 results.append(f"[{tool_name}]: {result if result else '完成'}")
 
-            # 返回工具结果，供下一轮 AI 处理
-            return "工具执行结果:\n" + "\n".join(results)
+            # 返回工具结果，供下一轮 AI 处理。
+            # 前缀与 model_conn.TOOL_RESULT_PREFIX 共用同一份字面量：拼装端
+            # 靠它识别「这条输入只是 tool 消息的回显」，不再重复投递成 user。
+            from .model_conn import TOOL_RESULT_PREFIX
+            return f"{TOOL_RESULT_PREFIX}:\n" + "\n".join(results)
 
         except (ValueError, KeyError, TypeError):
             return None
@@ -819,16 +884,29 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                         f"{self._schema_hint(tool_name)}")
 
         args_dict = dict(arguments) if isinstance(arguments, dict) else {}
-        args_text = json.dumps(args_dict, ensure_ascii=False)
 
-        # 安全检查（内部按字符串匹配关键词，用 JSON 文本保留全部内容）
+        # 1. 先查工具：工具不存在就没必要进安全审查
+        tool = self.liugin_manager.get_tool_by_name(tool_name)
+        if not tool and tool_name != 'memory':
+            return f"未找到工具: {tool_name}"
+
+        # 2. 参数预校验（必须早于安全审查）
+        #    旧顺序是先 safety.check 再校验：缺 content 时安全层可能先拒，
+        #    模型拿到的是"操作被拒绝"，把格式问题伪装成权限问题，
+        #    schema 回执永远走不到，模型只能转去反问用户。
+        mgr = getattr(self, 'liugin_manager', None)
+        if tool and mgr is not None and hasattr(mgr, 'validate_args'):
+            invalid = mgr.validate_args(tool_name, args_dict)
+            if invalid:
+                return invalid
+
+        # 3. 安全审查（确定性规则，0 次模型请求；直接传 dict，不再拍平 JSON）
         safety = get_safety()
-        allowed, msg = safety.check(tool_name, args_text)
+        allowed, msg = safety.check(tool_name, args_dict)
         if not allowed:
             return f"操作被拒绝: {msg}"
 
-        # 查找工具（插件与内置工具统一走 Skill handler）
-        tool = self.liugin_manager.get_tool_by_name(tool_name)
+        # 4. 执行（插件与内置工具统一走 Skill handler）
         if tool and 'handler' in tool:
             # 走统一 execute：参数类错误会自动补上 schema，模型下一轮能自己改对
             return normalize_tool_text(self.liugin_manager.execute(tool_name, args_dict),
@@ -993,12 +1071,12 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             if is_tty:
                 print("\r" + " " * 80 + "\r", end="", flush=True)
 
-            if response and self.shared_conversation_history is not None:
-                self.shared_conversation_history.append({
-                    "role": "assistant",
-                    "content": response
-                })
-
+            # 注意：这里不再自行 append 到 shared_conversation_history。
+            # 旧实现无条件把「原始响应」写进历史，而 FC 响应是
+            # {"_fc": true, "tool_calls": [...], "raw_message": {...}} 这段 JSON，
+            # 于是同一轮出现两条 assistant（一条原始 JSON + 一条 _handle_fc_response 里的
+            # 规范化 tool_calls），历史翻倍、token 近翻倍，还让模型学会「输出 JSON 假装执行」。
+            # 历史写入统一由 _record / _record_only / _handle_fc_response 负责，一轮一次。
             return response
 
         finally:
@@ -1404,7 +1482,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 mode_arg = parts[1].lower()
                 if mode_arg in ('off', 'unrestricted', '无限制'):
                     safety.set_mode(MODE_UNRESTRICTED)
-                elif mode_arg in ('on', 'normal', '普通'):
+                elif mode_arg in ('on', 'normal', '普通', '规则', '规则确认'):
                     safety.set_mode(MODE_NORMAL)
                 elif mode_arg in ('manual', '人工', 'all'):
                     safety.set_mode(MODE_MANUAL)
@@ -1415,7 +1493,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 # 无参数：循环切换
                 safety.cycle_mode()
             mode_name = safety.get_mode_name()
-            icons = {"无限制": "", "普通": "", "人工确认": ""}
+            icons = {"无限制": "", "规则确认": "", "人工确认": ""}
             icon = icons.get(mode_name, "")
             print(f"{icon} 安全模式: {mode_name}")
             return True

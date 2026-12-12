@@ -161,8 +161,19 @@ class BaseAICLI:
         print(f"{Fore.GREEN}资源清理完成{Style.RESET_ALL}")
 
     def __del__(self):
-        """析构函数，确保资源被清理"""
-        self.cleanup_resources()
+        """析构兜底：只做无输出、可失败的清理。
+
+        原来这里直接调 cleanup_resources()，而它会 print 并访问
+        _clawli_monitor_thread / _protection。半初始化的对象（测试替身、
+        构造中途抛异常）没有这些属性，解释器就打出
+        "Exception ignored in: __del__ AttributeError" —— 不影响运行，
+        但每次都用噪音盖住真正的错误。
+        """
+        try:
+            if getattr(self, "_clawli_monitor_running", False):
+                self._stop_clawli_monitor()
+        except Exception:
+            pass
 
     # ── 引擎管理 ──
 
@@ -382,7 +393,8 @@ class BaseAICLI:
     def _model_add_interactive(self, eng):
         """添加模型 = 主流 harness 四步：① 填参数 ② 测试连接 ③ 确认 ④ 保存"""
         from lix_core.model_registry import test_model_connection
-        print(f"{Fore.CYAN}添加模型（OpenAI 兼容格式）· 共 4 步{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}添加模型 · 共 4 步（格式可选 OpenAI Chat / Responses / Anthropic / Gemini）"
+              f"{Style.RESET_ALL}")
         while True:
             data = self._model_ask_params(step=1)
             if data is None:
@@ -438,8 +450,20 @@ class BaseAICLI:
             name = input(f"{Fore.CYAN}* 名称（用于切换，如 gpt4o）: {Style.RESET_ALL}").strip()
             if not name:
                 return None
-            base_url = input(f"{Fore.CYAN}* base_url（如 https://api.openai.com/v1，"
-                             f"本地 Ollama 填 http://localhost:11434/v1）: {Style.RESET_ALL}").strip()
+            from lix_core.protocols import normalize_protocol
+            _choice = {"": "openai_chat", "1": "openai_chat", "2": "openai_responses",
+                       "3": "anthropic", "4": "google"}
+            _raw_proto = input(
+                f"{Fore.CYAN}  格式 [1] OpenAI Chat（默认/各类中转/Ollama）[2] Responses "
+                f"[3] Anthropic [4] Gemini [1]: {Style.RESET_ALL}").strip()
+            protocol = _choice.get(_raw_proto) or normalize_protocol(_raw_proto)
+            _HINT = {
+                "openai_chat": "如 https://api.openai.com/v1，Ollama 填 http://localhost:11434/v1",
+                "openai_responses": "如 https://api.openai.com/v1，需该端点实现 /responses",
+                "anthropic": "如 https://api.anthropic.com/v1",
+                "google": "如 https://generativelanguage.googleapis.com/v1beta",
+            }
+            base_url = input(f"{Fore.CYAN}* base_url（{_HINT.get(protocol, '')}）: {Style.RESET_ALL}").strip()
             if not base_url:
                 print(f"{Fore.RED}base_url 不能为空{Style.RESET_ALL}")
                 return None
@@ -474,6 +498,7 @@ class BaseAICLI:
             return None
         return {
             "name": name, "base_url": base_url, "api_key": api_key, "model": model,
+            "protocol": protocol,
             "max_input": max_input_tokens, "max_output": int(max_output),
             "image_input": image_input, "video_input": video_input, "audio_input": audio_input,
             "thinking": thinking, "thinking_levels": thinking_levels,
@@ -512,6 +537,7 @@ class BaseAICLI:
             caps += f"，默认 {lv})" if lv else ")"
         return [
             f"  名称: {data['name']}",
+            f"  格式: {data.get('protocol') or 'openai_chat'}",
             f"  base_url: {data['base_url']}",
             f"  model: {data['model']}",
             f"  api_key: {'已填写' if data.get('api_key') else '空'}",

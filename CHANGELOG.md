@@ -4,6 +4,57 @@
 
 ---
 
+## v9.1.0 (2026-12-12) — 真实链路回归：回执可读性 & 测试静默丢用例
+
+这一版没有新功能，全部改动来自「把我自己当模型接进 CLI」的实测：手工接管模型侧，
+其余全走真实代码与真实工具执行，逐条记录我作为模型读到的原文。
+
+### file_manager：路径回显与未找到文案
+
+- 回显 8.3 短名（`C://Users//ADMINI~1//...`）会让模型把短名当成"正确路径"继续用。
+  `_resolve_cross_platform_path` 结尾统一走 `realpath`，回执里一律是长路径
+  （`C://Users//Administrator//...`）
+- `not_found(f"文件: {path}")` 拼出「文件: C://x不存在」——路径与「不存在」粘连，
+  实测模型复述成 `missing.txt不存在`，下一轮拿它当新路径重试，白掉一轮请求。
+  新增 `ToolResult.missing_path(kind, path)`，统一成「文件不存在: <完整路径>」，
+  错误码为 `FILE_NOT_FOUND(201)`（不属于 1xx，不会误附 schema 提示）
+- 递归 `list` 的目录缩进写成 `depth-1`、文件 `depth+1`，文件比自己的父目录还深两格，
+  读出来的层级挂错。改为目录 `depth`、文件 `depth+1`，同级文件与子目录对齐
+- 非递归 `list` 去掉恒为空的条件分支（`'' if t == 'dir' else ''`），缩进与递归统一为 2 空格
+
+### cmd_executor：回执文本归一
+
+- Windows 输出是 CRLF，`\r\n` 直接进回执。统一成 `\n`（含孤立 `\r`），模型按行引用
+  不会带多余回车
+- 非零退出且零输出时补 `[无 stdout/stderr 输出]`（区分「静默失败」与「输出丢失」）
+
+### 测试：修掉静默丢用例
+
+- `tests/test_plugins.py` 的 `TestFileManagerRecursive` 被整段粘贴两遍，前 4 个用例
+  一条都没被收集；`tests/test_arg_validation.py` 有 5 个重复函数同理会静默覆盖
+- 新增 `test_no_duplicate_test_definitions`：AST 扫全目录，同名 `Test*`/`test_*`
+  重复定义直接失败
+- 新增回归：`test_missing_path_receipt_keeps_path_readable`、
+  `test_short_path_echo_expanded`（用 `GetShortPathNameW` 造短名，未启用 8.3 时 skip）、
+  `test_recursive_indent_matches_parent`、
+  `test_trim_keeps_parallel_tool_calls_answered`（一条 assistant 带两个 tool_calls 时，
+  切点落在两条回执中间也不能只留一条，否则必 400）
+
+### 实测结果（六个任务，共 29 次真实请求）
+
+- 协议校验全绿：无孤儿 `tool`、无重复 `user`、无 `_fc` 原文入库、无 `\r` 残留
+- 并行调用（一次回复 2 个 `tool_calls`）回执配对正确，历史 9 条无错位
+- 三类失败回执互不混淆：文件不存在 / 命令静默非零退出（带退出码）/ 命令抛异常（带回溯）
+- 测试 **574 → 579 passed / 29 skipped**（含 5 条新增）
+
+### 版本号 9.0.0 → 9.1.0
+
+- `constants.py`、`about.txt`、`launcher.bat`、`rich_tui.py`、`tui.py`、`lsp_client.py`、
+  `mcp_client.py`、`README.md`、`README.en.md`、`tools/tui_visual_review.py` 共 13 行
+- `about.txt` 内部构建号 `20261208` → `20261212`
+
+---
+
 ## v9.0.0 (2026-12-08) — 仓库清理 & 无数据初始化
 
 ### 仓库清理：删除 5 个已跟踪的临时文件

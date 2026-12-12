@@ -91,6 +91,17 @@ class ToolResult:
         return cls.fail(f"{what}不存在", ErrorCode.NOT_FOUND, **kwargs)
 
     @classmethod
+    def missing_path(cls, kind: str, path: str, **kwargs) -> "ToolResult":
+        """路径类未找到。
+
+        旧写法是 not_found(f"文件: {path}")，拼出来是「文件: C:////x不存在」——
+        路径和「不存在」粘在一起，模型会把路径末尾当成文件名的一部分
+        （实测复述成 `missing.txt不存在`，再拿它当新路径去试）。统一成
+        「<kind>不存在: <path>」，路径完整且带分隔符。
+        """
+        return cls.fail(f"{kind}不存在: {path}", ErrorCode.FILE_NOT_FOUND, **kwargs)
+
+    @classmethod
     def timeout(cls, seconds: int = 0, **kwargs) -> "ToolResult":
         """超时"""
         msg = f"执行超时"

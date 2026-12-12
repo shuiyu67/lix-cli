@@ -1,22 +1,203 @@
-"""
-安全层 - 统一的指令安全检查
-拦截所有工具调用，通过 AI 识别风险并请求用户确认
+"""安全层 - 确定性权限策略（不调用任何模型）
+
+设计对标 Claude Code / Codex CLI 的做法，判定全在本地完成：
+  1. 权限模式：无限制 / 规则确认 / 人工确认
+  2. 声明式规则：deny > ask > allow（来自 config.permissions）
+  3. 工具风险分级：read / write / exec，只读自动放行，写与执行确认一次
+  4. 危险模式硬拒：rm -rf /、mkfs、dd 写块设备、格式化磁盘、写系统目录…
+  5. 非交互环境（无 TTY）显式 fail-closed，不再把 EOF 伪装成"用户中断"
+
+为什么不再用 LLM 判定：
+  旧实现每次工具调用多发一次模型请求（实测占单任务总耗时的 66%），
+  且同一调用两次判定结果不一致；`_is_quick_safe` 用 startswith 匹配 JSON 字符串，
+  白名单从未命中过。确定性规则 0 次网络往返、可单测、结果可复现。
 """
 import json
+import re
+import sys
 import threading
-from typing import Optional, Tuple
+from typing import Tuple
 
 
 # ── 安全模式 ──
-MODE_UNRESTRICTED = 0   # 无限制：直接执行
-MODE_NORMAL = 1          # 普通：AI 识别风险
+MODE_UNRESTRICTED = 0   # 无限制：除 deny 规则外全部放行
+MODE_NORMAL = 1          # 规则确认：只读放行，写/执行确认
 MODE_MANUAL = 2          # 人工：所有指令都确认
 
 MODE_NAMES = {
     MODE_UNRESTRICTED: "无限制",
-    MODE_NORMAL: "普通",
+    MODE_NORMAL: "规则确认",
     MODE_MANUAL: "人工确认",
 }
+
+# ── 风险分级 ──
+TIER_READ = "read"
+TIER_WRITE = "write"
+TIER_EXEC = "exec"
+
+# ── 工具策略表 ──
+# default : 该工具未被只读词表命中时的分级
+# read_ops: 判定为只读的操作词（operation / action / 命令首词）
+# write_ops: 明确写操作，优先于 read_ops 判定
+# guards  : op 命中只读词但参数里出现这些片段时，升级为写
+TOOL_POLICY = {
+    # ── 纯只读工具（任何操作都不改状态）──
+    "tool_search": {"default": TIER_READ},
+    "ai_search": {"default": TIER_READ, "read_ops": ["search", "url", "web"]},
+    "code_search": {"default": TIER_READ},
+    "code_stats": {"default": TIER_READ},
+    "color_picker": {
+        "default": TIER_READ,
+        "read_ops": ["convert", "hex", "rgb", "hsl", "hsv", "cmyk", "contrast",
+                     "palette", "complementary", "analogous", "triadic", "random", "mix", "blind"],
+    },
+    "id_generator": {
+        "default": TIER_READ,
+        "read_ops": ["uuid", "nanoid", "short", "snowflake", "custom", "ulid",
+                     "timestamp", "from_name", "batch"],
+    },
+    "py_detect": {"default": TIER_READ, "read_ops": ["check", "rules", "version"]},
+
+    # ── 读写混合：未命中只读词表就按写处理 ──
+    "task_manager": {
+        "default": TIER_WRITE,
+        "read_ops": ["list", "get", "status"],
+        "write_ops": ["add", "complete", "in_progress", "delete", "clear"],
+    },
+    "code_editor": {
+        "default": TIER_WRITE,
+        "read_ops": ["read_range", "find", "regex", "symbols", "imports", "ast_info",
+                     "stats", "structure", "context", "todo", "callers", "diff",
+                     "diff_text", "view", "open", "outline", "search"],
+        "write_ops": ["write", "create", "append", "edit", "insert", "delete_lines",
+                      "multi", "replace", "rename", "move", "delete", "apply"],
+    },
+    "file_manager": {
+        "default": TIER_WRITE,
+        "read_ops": ["list", "read", "info", "search", "stat", "exists", "ls", "cat",
+                     "head", "tail", "find", "grep", "tree", "pwd"],
+        "write_ops": ["write", "delete", "move", "copy", "rename", "mkdir", "rm",
+                      "create", "save", "touch", "append"],
+    },
+    "git_tools": {
+        "default": TIER_WRITE,
+        "read_ops": ["status", "diff", "log", "show", "blame", "branch", "remote",
+                     "rev_parse", "summary", "contributors", "shortlog", "describe", "tag",
+                     "changelog", "stale"],
+        "write_ops": ["add", "commit", "checkout", "stash", "init", "clone", "push", "pull",
+                      "fetch", "merge", "rebase", "reset", "revert", "clean", "amend",
+                      "restore", "switch", "smart-commit", "cherry-pick", "apply"],
+        "guards": {
+            "branch": ["-d", "-D", "--delete", "-m", "--move", "-c", "--copy"],
+            "remote": ["add", "remove", "set-url", "rename"],
+            "tag": ["-d", "--delete", "-a", "-m", "-f"],
+        },
+    },
+    "memory": {
+        "default": TIER_WRITE,
+        "read_ops": ["search", "context", "diary_list", "diary_read", "chat_list",
+                     "chat_search", "memory_read", "list", "get", "recall"],
+        "write_ops": ["diary", "diary_ai", "remember", "memory_write", "write", "save",
+                      "forget", "delete"],
+    },
+    "json_toolkit": {
+        "default": TIER_WRITE,
+        "read_ops": ["format", "minify", "validate", "query", "keys", "diff", "to_csv",
+                     "sample", "schema"],
+        "write_ops": ["merge"],
+    },
+    "markdown_tool": {
+        "default": TIER_WRITE,
+        "read_ops": ["toc", "headings", "stats", "table", "checklist", "links", "images",
+                     "frontmatter", "wordcount", "outline", "lint"],
+        "write_ops": ["format"],
+    },
+    "regex_tester": {
+        "default": TIER_WRITE,
+        "read_ops": ["test", "match", "groups", "explain", "flags", "pattern", "bench"],
+        "write_ops": ["replace", "save", "delete_pattern"],
+    },
+    "snippet_manager": {
+        "default": TIER_WRITE,
+        "read_ops": ["list", "get", "search", "tags", "stats", "recent", "export"],
+        "write_ops": ["add", "delete", "edit", "import"],
+    },
+    "bookmark_manager": {
+        "default": TIER_WRITE,
+        "read_ops": ["list", "search", "categories", "tags", "stats", "recent", "export",
+                     "check"],
+        "write_ops": ["add", "open", "delete", "edit", "import"],
+    },
+    "scheduler": {
+        "default": TIER_WRITE,
+        "read_ops": ["list"],
+        "write_ops": ["add", "delete", "clear"],
+    },
+
+    # ── 执行类：一律确认（可能起进程、发外部请求）──
+    "cmd_executor": {"default": TIER_EXEC},
+    "auto_engineer": {
+        "default": TIER_EXEC,
+        "read_ops": ["complexity", "duplicates", "security", "metrics", "suggest", "info"],
+        "write_ops": ["lint", "format", "test", "build", "init", "deps", "deps-check",
+                      "pre-commit"],
+    },
+    "frontend_tester": {
+        "default": TIER_EXEC,
+        "read_ops": ["validate", "check", "analyze"],
+        "write_ops": ["test", "preview"],
+    },
+    "sub_agent": {
+        "default": TIER_EXEC,
+        "read_ops": ["list", "status", "result", "stats"],
+        "write_ops": ["spawn", "send", "kill", "clean"],
+    },
+    "workflow": {
+        "default": TIER_EXEC,
+        "read_ops": ["list", "states", "status"],
+        "write_ops": ["run", "resume", "abort"],
+    },
+    "network_tools": {
+        "default": TIER_EXEC,
+        "read_ops": ["ping", "status", "headers", "ip"],
+        "write_ops": ["get", "website"],
+    },
+    "browser_auto": {
+        "default": TIER_EXEC,
+        "read_ops": ["status", "title", "url", "text", "html", "attr", "value", "query",
+                     "cookies", "screenshot", "wait", "tabs"],
+    },
+    "send_image": {"default": TIER_EXEC},
+}
+
+# 参数里可能承载「操作词」的键，按优先级排列
+_OP_KEYS = ("operation", "action", "op", "mode", "command", "cmd", "tool",
+            "subcommand", "method")
+
+# 写系统目录的路径特征（只对写类操作生效）
+_SYSTEM_PATH_MARKERS = (
+    "c:/windows", "%windir%", "/etc/", "/usr/bin/", "/usr/sbin/",
+    "/boot/", "/bin/", "/sbin/", "/system/", "/library/",
+)
+
+# 危险命令模式：命中即硬拒（无限制模式除外）
+_DANGER_RULES = [
+    (re.compile(r"\brm\s+(?:-[a-z]+\s+)+(?:/|/\*|~|~/\*|\*|c:\\|c:/)", re.I),
+     "递归删除根目录 / 家目录"),
+    (re.compile(r"\bdel\s+/[sqf]\b[^\n]*[a-z]:\\", re.I), "强制删除整个盘"),
+    (re.compile(r"\b(rmdir|rd)\s+/s\s+/q\s+[a-z]:\\", re.I), "递归删除整个盘"),
+    (re.compile(r"\bformat\s+[a-z]:", re.I), "格式化磁盘分区"),
+    (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b", re.I), "格式化文件系统"),
+    (re.compile(r"\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd|disk)", re.I), "直接写块设备"),
+    (re.compile(r">\s*/dev/(sd|nvme|hd|disk)", re.I), "重定向覆盖块设备"),
+    (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", re.I), "fork 炸弹"),
+    (re.compile(r"\bchmod\s+(-r\s+)?777\s+/\s*$", re.I), "放开根目录权限"),
+    (re.compile(r"\bshutdown\b[^\n]*(/s|/r|-h|-r|now)", re.I), "关机 / 重启系统"),
+    (re.compile(r"\bgit\s+push\b[^\n]*\s(--force|-f)\b", re.I), "强制推送覆盖远端历史"),
+    (re.compile(r"\bgit\s+clean\s+-[a-z]*[xfd]", re.I), "批量清理未跟踪文件"),
+    (re.compile(r"\bdrop\s+(table|database)\b", re.I), "删除数据库对象"),
+]
+
 
 # ── Plan 模式只读白名单（黑名单法）──
 # 值为 "*" 表示该工具整类视为写/有副作用，一律拦截；
@@ -48,6 +229,112 @@ PLAN_WRITE_RULES = {
 }
 
 
+# ── 参数解析工具 ──
+
+def args_to_dict(tool_args) -> dict:
+    """把工具参数统一成 dict（结构化参数原样返回，JSON 字符串解析一次）。"""
+    if isinstance(tool_args, dict):
+        return tool_args
+    if tool_args is None:
+        return {}
+    text = str(tool_args).strip()
+    if not text or not text.startswith("{"):
+        return {}
+    try:
+        obj = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def args_text(tool_args) -> str:
+    """把参数拍平成一段文本，供危险模式正则扫描。"""
+    if isinstance(tool_args, dict):
+        try:
+            return json.dumps(tool_args, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(tool_args)
+    return str(tool_args or "")
+
+
+def op_of(tool_args) -> str:
+    """取「操作词」：结构化参数读 operation/action/…；纯字符串取首个词。
+
+    旧实现直接对 JSON 文本做 startswith，导致只读白名单永不命中。
+    """
+    if isinstance(tool_args, dict):
+        for key in _OP_KEYS:
+            val = tool_args.get(key)
+            if isinstance(val, str) and val.strip():
+                val = val.strip()
+                # 自由文本命令（cmd_executor.command）取首个词
+                if key in ("command", "cmd"):
+                    parts = val.split()
+                    return parts[0].lower() if parts else ""
+                return val.split()[0].lower()
+        return ""
+    text = str(tool_args or "").strip()
+    if text.startswith("{"):
+        parsed = args_to_dict(text)
+        if parsed:
+            return op_of(parsed)
+    parts = text.split()
+    return parts[0].lower() if parts else ""
+
+
+def _read_or_guard(policy: dict, op: str, tool_args, default: str) -> str:
+    """只读词命中后再看 guards：带破坏性标志就退回写/执行。"""
+    text = args_text(tool_args).lower()
+    for guard in policy.get("guards", {}).get(op, []):
+        if guard.lower() in text:
+            return default
+    return TIER_READ
+
+
+def tier_of(tool_name: str, tool_args) -> str:
+    """判定一次调用的风险分级。未知工具按写操作处理（要确认，不静默放行）。"""
+    policy = TOOL_POLICY.get(tool_name)
+    if policy is None:
+        return TIER_WRITE
+    default = policy.get("default", TIER_WRITE)
+    op = op_of(tool_args)
+    if not op:
+        return default
+
+    write_ops = [w for w in policy.get("write_ops", []) if w]
+    read_ops = [r for r in policy.get("read_ops", []) if r]
+
+    # 精确匹配优先：否则 "diary_list" 会被前缀 "diary" 误判成写操作
+    if op in write_ops:
+        return default
+    if op in read_ops:
+        return _read_or_guard(policy, op, tool_args, default)
+
+    # 前缀兜底：读写词表都有前缀命中时，取更长的那个
+    best_w = max((w for w in write_ops if op.startswith(w)), key=len, default="")
+    best_r = max((r for r in read_ops if len(r) >= 4 and op.startswith(r)),
+                 key=len, default="")
+    if best_r and len(best_r) > len(best_w):
+        return _read_or_guard(policy, op, tool_args, default)
+    return default
+
+
+def danger_reason(tool_name: str, tool_args, tier: str = "") -> str:
+    """命中危险模式则返回原因，否则空串。tier 为空时自行推断。"""
+    low = args_text(tool_args).lower()
+    for pattern, reason in _DANGER_RULES:
+        if pattern.search(low):
+            return reason
+    if not tier:
+        tier = tier_of(tool_name, tool_args)
+    if tier == TIER_WRITE:
+        compact = low.replace("\\\\", "/").replace("\\", "/")
+        for marker in _SYSTEM_PATH_MARKERS:
+            if marker in compact:
+                return f"写入系统目录（{marker}）"
+    return ""
+
+
 def plan_is_write_operation(tool_name: str, tool_args) -> bool:
     """Plan 模式下判断一次工具调用是否属于「写操作」（应被拦截）。
 
@@ -61,9 +348,9 @@ def plan_is_write_operation(tool_name: str, tool_args) -> bool:
         return True
     if not rules:
         return False
-    args_l = str(tool_args).strip().lower()
-    parts = args_l.split()
-    op = parts[0] if parts else ""
+    text = args_text(tool_args).strip().lower()
+    op = op_of(tool_args)
+    parts = text.split()
     for kw in rules:
         kwp = kw.split()
         if len(kwp) == 1:
@@ -72,20 +359,21 @@ def plan_is_write_operation(tool_name: str, tool_args) -> bool:
                 return True
         else:
             # 多词规则，如 "remote add" / "branch -d"
-            if args_l.startswith(kw) or " ".join(parts[:len(kwp)]) == kw:
+            if text.startswith(kw) or " ".join(parts[:len(kwp)]) == kw:
                 return True
     return False
 
 
 class SafetyLayer:
-    """统一安全检查层"""
+    """统一安全检查层（纯本地判定）"""
 
     def __init__(self):
         self.mode = MODE_NORMAL
         self.cli = None
-        self._analysis_cache = {}  # 缓存分析结果
         self._lock = threading.Lock()
         self._permissions_override = None  # set_permissions 注入的显式权限
+        self._session_allow = set()        # 本会话「总是允许」的工具
+        self.last_reason = ""              # 最近一次判定的原因（供 UI 显示）
 
     def set_cli(self, cli):
         self.cli = cli
@@ -104,7 +392,12 @@ class SafetyLayer:
         self.mode = (self.mode + 1) % 3
         return self.get_mode_name()
 
-    # ── 声明式权限（opencode 式 allow/ask/deny）──
+    def clear_session_allow(self):
+        """退出会话 / 切模式时清空「总是允许」记忆。"""
+        with self._lock:
+            self._session_allow.clear()
+
+    # ── 声明式权限（allow/ask/deny）──
     # 规则语法：
     #   "*"               → 匹配任意工具/操作
     #   "tool"            → 精确匹配工具名
@@ -155,32 +448,39 @@ class SafetyLayer:
                 return False
             if raction in ("*", ""):
                 return True
-            op = (str(tool_args).strip().split()[0].lower()
-                  if str(tool_args).strip() else "")
-            return op == raction or op.startswith(raction)
+            op = op_of(tool_args)
+            return bool(op) and (op == raction or op.startswith(raction))
         return rule == tool_name
 
     # ── 核心：拦截检查 ──
 
-    def check(self, tool_name: str, tool_args: str) -> Tuple[bool, str]:
-        """
-        检查工具调用是否安全
-        返回: (允许执行, 消息)
+    def check(self, tool_name: str, tool_args) -> Tuple[bool, str]:
+        """检查工具调用是否安全，返回 (允许执行, 消息)。
+
+        tool_args 可以是 dict（FC 路径）或 JSON 字符串（旧调用方 / 测试）。
         """
         # ── Plan 模式只读约束（最高优先级，先于所有安全模式判断）──
-        # plan 模式下只允许只读调研工具，写操作一律暂挂，待 /build 批准后执行。
         cli = self.cli
         if cli is not None and getattr(cli, 'plan_mode', False):
             if plan_is_write_operation(tool_name, tool_args):
                 return False, "PLAN 模式：写操作已暂挂（只读调研中）。请在 /build 批准后执行。"
             return True, ""
 
-        # ── 声明式权限（config.permissions: deny > ask > allow）──
         perm = self._get_permissions()
+
         # deny 最高优先级：直接阻断（即便无限制模式也生效）
         for rule in perm.get("deny", []):
             if self._permission_match(rule, tool_name, tool_args):
                 return False, f"权限拒绝（deny 规则 '{rule}' 命中）: {tool_name}"
+
+        tier = tier_of(tool_name, tool_args)
+
+        # 危险模式硬拒（无限制模式由用户显式选择跳过）
+        if self.mode != MODE_UNRESTRICTED:
+            reason = danger_reason(tool_name, tool_args, tier)
+            if reason:
+                return False, f"危险操作已拦截: {tool_name} —— {reason}"
+
         # ask：强制人工确认（覆盖自动放行，即便无限制模式也确认）
         for rule in perm.get("ask", []):
             if self._permission_match(rule, tool_name, tool_args):
@@ -190,7 +490,8 @@ class SafetyLayer:
                     impact="命中 ask 规则，需你确认后执行",
                     reason=f"权限规则 '{rule}'"
                 )
-        # allow：自动放行（跳过 AI 风险分析）
+
+        # allow：自动放行
         for rule in perm.get("allow", []):
             if self._permission_match(rule, tool_name, tool_args):
                 return True, ""
@@ -208,169 +509,52 @@ class SafetyLayer:
                 reason="模式要求"
             )
 
-        # 普通模式：AI 识别风险
-        return self._ai_analyze(tool_name, tool_args)
-
-    # ── AI 风险识别 ──
-
-    def _ai_analyze(self, tool_name: str, tool_args: str) -> Tuple[bool, str]:
-        """使用当前引擎独立分析指令风险（不带历史对话）"""
-        # 快速预检：明显安全的指令直接放行
-        if self._is_quick_safe(tool_name, tool_args):
+        # 规则确认模式：只读放行，写/执行确认一次
+        if tier == TIER_READ:
+            self.last_reason = f"{tool_name}: 只读操作"
             return True, ""
 
-        # 获取引擎
-        engine = None
-        if self.cli and hasattr(self.cli, 'current_engine'):
-            engine = self.cli.current_engine
-
-        if not engine:
-            # 无引擎时降级为人工确认
-            return self._ask_user_confirm(
-                tool_name, tool_args,
-                risk_level="未知",
-                impact="无法进行 AI 风险分析",
-                reason="无可用引擎"
-            )
-
-        # 检查缓存
-        cache_key = f"{tool_name}:{tool_args[:100]}"
         with self._lock:
-            if cache_key in self._analysis_cache:
-                cached = self._analysis_cache[cache_key]
-                if cached["safe"]:
-                    return True, ""
-                return self._ask_user_confirm(
-                    tool_name, tool_args,
-                    risk_level=cached["level"],
-                    impact=cached["impact"],
-                    reason=cached["reason"]
-                )
+            session_ok = tool_name in self._session_allow
+        if session_ok:
+            self.last_reason = f"{tool_name}: 本会话已允许"
+            return True, ""
 
-        # 调用 AI 独立分析（不带任何历史对话）
-        analysis_prompt = f"""你是一个安全分析器。分析以下工具调用是否存在安全风险。
-
-工具: {tool_name}
-参数: {tool_args}
-
-只返回以下 JSON（不要其他内容）:
-{{"safe": true/false, "level": "低/中/高", "reason": "风险原因", "impact": "执行后可能的影响"}}
-
-判断标准:
-- safe=true: 读取操作、查看信息、无害查询
-- safe=false: 删除文件、执行系统命令、修改配置、网络请求、git 危险操作
-- level 低: 只读操作但可能泄露信息
-- level 中: 修改操作可撤销
-- level 高: 不可逆操作、系统级操作"""
-
-        try:
-            response = engine.generate_response(analysis_prompt, system_prompt="你是安全分析器。只返回 JSON，不要其他内容。")
-
-            if not response:
-                return self._ask_user_confirm(
-                    tool_name, tool_args,
-                    risk_level="未知",
-                    impact="AI 分析无响应",
-                    reason="引擎未返回结果"
-                )
-
-            # 解析 JSON
-            result = self._parse_analysis(response)
-
-            if result and result.get("safe") is True:
-                # 缓存安全结果
-                with self._lock:
-                    self._analysis_cache[cache_key] = result
-                return True, ""
-
-            # 不安全，请求用户确认
-            level = result.get("level", "中") if result else "未知"
-            reason = result.get("reason", "AI 识别到潜在风险") if result else "AI 分析失败"
-            impact = result.get("impact", "未知影响") if result else "未知影响"
-
-            return self._ask_user_confirm(
-                tool_name, tool_args,
-                risk_level=level,
-                impact=impact,
-                reason=reason
-            )
-
-        except Exception as e:
+        if tool_name not in TOOL_POLICY:
             return self._ask_user_confirm(
                 tool_name, tool_args,
                 risk_level="未知",
-                impact=f"AI 分析异常: {e}",
-                reason="分析过程出错"
+                impact="未登记的工具，无法判断副作用",
+                reason="未知工具（默认按写操作处理）"
             )
 
-    def _parse_analysis(self, response: str) -> Optional[dict]:
-        """解析 AI 返回的分析结果"""
-        import re
-
-        # 尝试直接解析 JSON
-        response = response.strip()
-
-        # 去掉 markdown 代码块
-        if response.startswith("```"):
-            response = response.split("\n", 1)[-1] if "\n" in response else response[3:]
-        if response.endswith("```"):
-            response = response[:-3]
-        response = response.strip()
-
-        try:
-            return json.loads(response)
-        except json.JSONDecodeError:
-            pass
-
-        # 尝试从文本中提取 JSON
-        match = re.search(r'\{[^{}]*"safe"[^{}]*\}', response)
-        if match:
-            try:
-                return json.loads(match.group())
-            except json.JSONDecodeError:
-                pass
-
-        return None
-
-    def _is_quick_safe(self, tool_name: str, tool_args: str) -> bool:
-        """快速预检：明显安全的操作直接放行"""
-        args = tool_args.strip().lower()
-
-        # 纯读取操作
-        safe_patterns = {
-            "code_editor": ["read_range", "find ", "regex ", "symbols", "imports",
-                            "ast_info", "stats", "structure", "context", "todo",
-                            "callers", "diff ", "diff_text"],
-            "git_tools": ["status", "log", "diff", "branch", "remote", "show",
-                          "blame", "contributors", "summary"],
-            "file_manager": ["list", "read", "info", "search"],
-            "cmd_executor": [],  # 命令执行不跳过
-            "auto_engineer": ["metrics", "security", "complexity", "duplicates",
-                              "suggest", "info"],
-            "task_manager": ["list"],
-            "browser_auto": ["status", "title", "url", "text", "html", "attr",
-                             "value", "eval", "query", "cookies"],
-            "sub_agent": ["list", "status", "result", "stats"],
-            "network_tools": ["ping", "status", "headers", "ip"],
-            "tool_search": [],
-        }
-
-        patterns = safe_patterns.get(tool_name, [])
-        for p in patterns:
-            if args.startswith(p):
-                return True
-
-        return False
+        return self._ask_user_confirm(
+            tool_name, tool_args,
+            risk_level="中" if tier == TIER_WRITE else "高",
+            impact="可撤销的写入操作" if tier == TIER_WRITE else "执行系统命令 / 外部动作",
+            reason=f"风险分级: {tier}"
+        )
 
     # ── 用户交互 ──
 
-    def _ask_user_confirm(self, tool_name: str, tool_args: str,
+    def _ask_user_confirm(self, tool_name: str, tool_args,
                           risk_level: str = "中", impact: str = "",
                           reason: str = "") -> Tuple[bool, str]:
-        """向用户展示风险信息并请求确认"""
+        """向用户展示风险信息并请求确认。
+
+        非交互环境（管道 / 日志镜像 / 前端捕获 stdout）直接 fail-closed，
+        返回可操作的提示，而不是让 input() 抛 EOF 再谎报「用户中断」。
+        """
+        if not _stdin_is_tty():
+            self.last_reason = f"{tool_name}: 非交互环境，需确认但无 TTY"
+            return False, (
+                f"需要人工确认，但当前不是交互终端（无 TTY）: {tool_name}。"
+                f"解决办法：改用 /mode unrestricted（无限制），"
+                f"或在 config.json 的 permissions.allow 里加规则（如 \"{tool_name}\"）。"
+            )
+
         from colorama import Fore, Style
 
-        # 风险等级颜色
         level_colors = {
             "低": Fore.YELLOW,
             "中": Fore.LIGHTYELLOW_EX,
@@ -379,8 +563,7 @@ class SafetyLayer:
         }
         level_color = level_colors.get(risk_level, Fore.YELLOW)
 
-        # 截断过长的参数
-        display_args = tool_args
+        display_args = args_text(tool_args)
         if len(display_args) > 200:
             display_args = display_args[:200] + "..."
 
@@ -389,7 +572,7 @@ class SafetyLayer:
         print(f"  {Fore.RED}  安全检查{Style.RESET_ALL}")
         print(f"  {Fore.RED}{'═' * 50}{Style.RESET_ALL}")
         print(f"  {Fore.CYAN}工具:{Style.RESET_ALL} {tool_name}")
-        print(f"  {Fore.CYAN}指令:{Style.RESET_ALL} {display_args}")
+        print(f"  {Fore.CYAN}参数:{Style.RESET_ALL} {display_args}")
         print(f"  {level_color}风险:{Style.RESET_ALL} {risk_level}")
         if reason:
             print(f"  {Fore.YELLOW}原因:{Style.RESET_ALL} {reason}")
@@ -398,18 +581,33 @@ class SafetyLayer:
         print(f"  {Fore.RED}{'─' * 50}{Style.RESET_ALL}")
 
         try:
-            choice = input(f"  {Fore.WHITE}是否执行? (y/n): {Style.RESET_ALL}").strip().lower()
-            if choice in ('y', 'yes', '是'):
-                return True, "用户确认执行"
-            else:
-                return False, "用户取消执行"
+            choice = input(f"  {Fore.WHITE}是否执行? (y=执行 / n=跳过 / a=本会话总是允许): "
+                           f"{Style.RESET_ALL}").strip().lower()
         except (KeyboardInterrupt, EOFError):
             print()
-            return False, "用户中断"
+            self.last_reason = f"{tool_name}: 确认输入被中断"
+            return False, "确认被中断（未执行）；非交互场景请用 /mode unrestricted"
+
+        if choice in ('a', 'all', '总是', 'always'):
+            with self._lock:
+                self._session_allow.add(tool_name)
+            return True, f"本会话已允许 {tool_name}"
+        if choice in ('y', 'yes', '是'):
+            return True, "用户确认执行"
+        return False, "用户取消执行"
+
+
+def _stdin_is_tty() -> bool:
+    """是否存在可交互终端。测试可 monkeypatch lix_core.safety._stdin_is_tty。"""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except (ValueError, AttributeError):
+        return False
 
 
 # ── 全局单例 ──
 _safety = SafetyLayer()
+
 
 def get_safety() -> SafetyLayer:
     return _safety

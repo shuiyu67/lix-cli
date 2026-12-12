@@ -3,6 +3,7 @@
 
 协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
 """
+import locale
 import os
 import subprocess
 import platform
@@ -12,6 +13,34 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lix_core.tool_result import ToolResult, ErrorCode
 from skills.base import LiuginSkill, SkillResult
+
+
+def _decode(raw: bytes) -> str:
+    """把子进程输出解成文本。
+
+    写死 encoding="utf-8" + errors="replace" 在中文 Windows 上必然出乱码：
+    cmd 内置命令和系统错误提示走 OEM 代码页（cp936），按 utf-8 解就是
+    "'xxx' 不是内部或外部命令" → "�����ڲ����ⲿ���"。模型读到乱码，
+    等于错误原因丢失。这里按 utf-8 → 系统首选编码 → gbk 依次严格解码，
+    都失败才退回 utf-8 replace。
+    """
+    if not raw:
+        return ""
+    encodings = ["utf-8"]
+    try:
+        pref = locale.getpreferredencoding(False)
+    except Exception:
+        pref = ""
+    for enc in (pref, "gbk"):
+        seen = [e.lower().replace("-", "") for e in encodings]
+        if enc and enc.lower().replace("-", "") not in seen:
+            encodings.append(enc)
+    for enc in encodings:
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 class Liugin(LiuginSkill):
@@ -91,14 +120,13 @@ class Liugin(LiuginSkill):
                 command,
                 shell=True,
                 capture_output=True,
-                text=True,
                 timeout=timeout,
-                encoding='utf-8',
-                errors='replace'
             )
 
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
+            # Windows 控制台输出是 CRLF，直接塞进回执会让模型看到 \r\n。
+            # 统一成 \n：模型按行读、按行引用时不会带上多余回车。
+            stdout = _decode(result.stdout or b"").replace("\r\n", "\n").replace("\r", "\n").strip()
+            stderr = _decode(result.stderr or b"").replace("\r\n", "\n").replace("\r", "\n").strip()
             rc = result.returncode
 
             output = ""
@@ -107,10 +135,14 @@ class Liugin(LiuginSkill):
             if stderr:
                 output += f"[stderr]\n{stderr}\n"
             if rc != 0:
+                # 非零退出但一个字都没输出时要说清，否则模型分不清
+                # 「命令静默失败」和「输出被程序弄丢了」。
+                if not stdout and not stderr:
+                    output += "[无 stdout/stderr 输出]\n"
                 output += f"[exit code: {rc}]\n"
 
             if not output:
-                output = f"命令执行完成，无输出 (超时: {timeout}s)"
+                output = "命令执行完成（无输出）"
 
             if len(output) > 5000:
                 output = output[:5000] + f"\n... (截断，超时: {timeout}s)"

@@ -187,7 +187,8 @@ def test_cli_model_add_interactive(tmp_config, monkeypatch):
                                                    "model_count": 1, "model_found": True,
                                                    "error": "", "hint": ""})
 
-    answers = iter(["mygpt", "https://x/v1", "sk-1", "gpt-x", "32768", "4096",
+    # name → 格式(1=OpenAI Chat) → base_url → api_key → model → 两个限额 → 能力 4 问 → 确认
+    answers = iter(["mygpt", "1", "https://x/v1", "sk-1", "gpt-x", "32768", "4096",
                     "n", "n", "n", "n", "y"])
     monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
     captured = {}
@@ -216,8 +217,8 @@ def test_cli_model_add_aborts_when_test_fails(tmp_config, monkeypatch):
                                                    "error": "chat/completions HTTP 404",
                                                    "hint": "/models 不可达"})
 
-    # 9 个参数答案 + 能力 4 问 + 失败后选 n
-    answers = iter(["bad", "https://x/v1", "k", "nope", "1024", "256",
+    # name → 格式(1) → 8 个参数答案 + 能力 4 问 + 失败后选 n
+    answers = iter(["bad", "1", "https://x/v1", "k", "nope", "1024", "256",
                     "n", "n", "n", "n", "n"])
     monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
     captured = {}

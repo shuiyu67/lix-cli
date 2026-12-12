@@ -25,6 +25,9 @@ except Exception:
 logger = logging.getLogger(__name__)
 
 
+# 这些字段允许空字符串。别把 path / command 加进来 —— 空路径会退化成「当前目录」。
+EMPTY_OK_FIELDS = frozenset({"content"})
+
 class UnifiedToolManager:
     """
     统一工具管理器
@@ -257,8 +260,10 @@ class UnifiedToolManager:
                 if result.success:
                     return ToolResult.ok(result.message or str(result.data),
                                          tool_name=skill_name)
-                return ToolResult.fail(str(result.error), ErrorCode.EXEC_FAILED,
-                                       tool_name=skill_name)
+                # 透传插件自己的错误码：1xx 是参数类，上层据此附 schema 提示；
+                # 一律塞 EXEC_FAILED 会让"操作不支持"也变成"执行失败"，模型改不动格式。
+                code = int(getattr(result, "error_code", 0) or 0) or ErrorCode.EXEC_FAILED
+                return ToolResult.fail(str(result.error), code, tool_name=skill_name)
 
             return ToolResult.fail(f"未知的技能类型: {type(skill)}",
                                    ErrorCode.NOT_IMPLEMENTED, tool_name=skill_name)
@@ -619,18 +624,122 @@ class UnifiedToolManager:
 
         return f"{tool_name} 的正确参数: " + ", ".join(segs)
 
-    def _arg_error_receipt(self, tool_name: str, message: str) -> str:
+    # 这些工具的输出由外部程序产生，"无效/格式/参数"是对方的报错，不是调用方写错了。
+    _ARG_ERROR_EXEMPT = frozenset({"cmd_executor", "network_tools", "browser_auto"})
+
+    def _arg_error_receipt(self, tool_name: str, message: str, error_code=None) -> str:
         """参数类错误补上 schema + 重试指引；其它错误原样返回。
 
         弱模型拿到"参数不对"容易转去问用户，所以这里明确要求它按格式重试，
         而不是把错误当成人话去讨论。
+
+        判据是错误码（1xx = 参数类），不是文本关键词。旧版靠关键词命中，
+        而 cmd_executor 跑 `dir /b` 时输出「无效开关 - "/"」，命令自己报错
+        却被判成"你参数写错了，按格式重新调用" —— 模型会反复重调同一条命令。
         """
         hint = self.schema_hint(tool_name)
-        if hint and any(m in message for m in self._ARG_ERROR_MARKERS):
-            return (f"{message}\n{hint}\n"
-                    f"→ 这是参数格式问题，请立刻按上面的参数格式重新调用 {tool_name}，"
+        if not hint:
+            return message
+
+        if error_code is not None:
+            try:
+                is_arg_error = 100 <= int(error_code) < 200
+            except (TypeError, ValueError):
+                is_arg_error = False
+            if not is_arg_error:
+                return message
+        else:
+            # 老插件不带错误码：只对非输出型工具退回关键词判断
+            if tool_name in self._ARG_ERROR_EXEMPT:
+                return message
+            if not any(m in message for m in self._ARG_ERROR_MARKERS):
+                return message
+
+        return (f"{message}\n{hint}\n"
+                f"→ 这是参数格式问题，请立刻按上面的参数格式重新调用 {tool_name}，"
+                f"不要改成文字回复或反问用户。")
+
+    # 操作级必填补充：schema 只写「operation 必填」，具体操作要哪些字段
+    # 只有工具自己知道。这里覆盖已知写工具的高频操作，让"缺 content"能被
+    # 直接说成缺 content，而不是被安全层拒掉或抛成运行期异常。
+    _OP_REQUIRED = {
+        "file_manager": {
+            "write": ["path", "content"], "append": ["path", "content"],
+            "copy": ["path", "destination"], "move": ["path", "destination"],
+            "delete": ["path"], "read": ["path"], "info": ["path"],
+            "mkdir": ["path"], "search": ["pattern"],
+        },
+        "code_editor": {
+            "create": ["path", "content"], "write": ["path", "content"],
+            "edit": ["path", "old_text", "new_text"],
+            "insert": ["path", "content", "line_number"],
+            "delete_lines": ["path", "start_line"], "multi": ["operations"],
+            "read_range": ["path"], "find": ["pattern"], "regex": ["pattern"],
+        },
+    }
+
+    def validate_args(self, tool_name: str, args: dict) -> str:
+        """按 inputSchema + 操作级必填预校验参数，返回错误回执（空串表示通过）。
+
+        必须在安全检查之前调用：缺参数是格式问题，不该被报成"操作被拒绝"。
+        错误文案里带上完整 schema，模型下一轮能自己改对，而不是反问用户。
+        """
+        tool = self._tools.get(tool_name)
+        if not tool or not isinstance(args, dict):
+            return ""
+        schema = (tool.get('mcp_definition') or {}).get('inputSchema') or {}
+        props = schema.get('properties') or {}
+        if not props:
+            return ""
+
+        handler = tool.get('instance') or tool.get('handler')
+        aliases = getattr(handler, '_OP_ALIASES', None) or {}
+        raw_op = args.get('operation')
+        if not isinstance(raw_op, str) or not raw_op.strip():
+            raw_op = args.get('action')
+        op = raw_op.strip().lower() if isinstance(raw_op, str) else ""
+        op = aliases.get(op, op)
+
+        # 1) schema 级必填
+        required = [r for r in (schema.get('required') or []) if r in props]
+        # 空字符串是合法取值：写一个空文件（__init__.py、.gitkeep）就是 content=""，
+        # 实测被当成「缺少必填参数」拒掉，模型只能改写成空行绕过 —— 产物就不是空文件了。
+        # 只对明确可以为空的字段放行；path/command 这类留空照样算缺失。
+        missing = [r for r in required
+                   if r not in args or args.get(r) is None
+                   or (args.get(r) == "" and r not in EMPTY_OK_FIELDS)]
+        # 2) 操作级必填（仅对已知写工具）
+        for field in self._OP_REQUIRED.get(tool_name, {}).get(op, []):
+            if (field in props and field not in missing
+                    and (args.get(field) is None
+                         or (args.get(field) == "" and field not in EMPTY_OK_FIELDS))):
+                missing.append(field)
+        if missing:
+            hint = self.schema_hint(tool_name)
+            return (f"{tool_name} 缺少必填参数: {', '.join(missing)}\n{hint}\n"
+                    f"→ 这是参数缺失，请按上面的格式补齐后重新调用 {tool_name}，"
                     f"不要改成文字回复或反问用户。")
-        return message
+
+        # 3) 枚举校验（operation 先过别名，别名命中也算合法）
+        bad = []
+        for pname, spec in props.items():
+            if pname not in args or not isinstance(spec, dict):
+                continue
+            val = args.get(pname)
+            enum = spec.get('enum')
+            if not enum or val in (None, ""):
+                continue
+            v = str(val).strip().lower()
+            if v in enum or aliases.get(v) in enum:
+                continue
+            if any(str(e).lower() == v for e in enum):
+                continue
+            bad.append(f"{pname}={val!r} 不在可选值 {enum}")
+        if bad:
+            hint = self.schema_hint(tool_name)
+            return (f"{tool_name} 参数取值非法: {'; '.join(bad)}\n{hint}\n"
+                    f"→ 请改用上面的可选值重新调用 {tool_name}。")
+        return ""
 
     def execute(self, tool_name: str, args=None, **kwargs) -> ToolResult:
         """执行工具调用，返回 ToolResult。
@@ -661,7 +770,8 @@ class UnifiedToolManager:
             if isinstance(result, ToolResult):
                 result.tool_name = tool_name
                 if not result.success:
-                    result.error_message = self._arg_error_receipt(tool_name, result.error_message)
+                    result.error_message = self._arg_error_receipt(
+                        tool_name, result.error_message, getattr(result, "error_code", None))
                 return result
             return ToolResult.ok(result if result is not None else "执行完成", tool_name=tool_name)
 
@@ -690,7 +800,8 @@ class UnifiedToolManager:
             if isinstance(result, ToolResult):
                 result.tool_name = tool_name
                 if not result.success:
-                    result.error_message = self._arg_error_receipt(tool_name, result.error_message)
+                    result.error_message = self._arg_error_receipt(
+                        tool_name, result.error_message, getattr(result, "error_code", None))
                 return result.to_mcp()
             return ToolResult.ok(result or "执行完成", tool_name=tool_name).to_mcp()
 

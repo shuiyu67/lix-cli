@@ -7,7 +7,9 @@ from lix_core import cli_core
 
 
 class _Mgr:
-    tools = [{"name": "code_editor", "description": "编辑"}]
+    # 必须覆盖用例里出现的所有工具名，否则「工具名命中」这一条会假通过
+    tools = [{"name": "code_editor", "description": "编辑"},
+             {"name": "cmd_executor", "description": "执行命令"}]
 
 
 class _Stub:
@@ -68,6 +70,8 @@ for _name in ("process_conversation", "_parse_mixed_response", "_extract_last_ac
     setattr(_Stub, _name, getattr(cli_core.AICLI, _name))
 _Stub._NUDGE_VERBS = cli_core.AICLI._NUDGE_VERBS
 _Stub._DONE_WORDS = cli_core.AICLI._DONE_WORDS
+_Stub._PLAN_MARKERS = cli_core.AICLI._PLAN_MARKERS
+_Stub._DONE_PATTERN = cli_core.AICLI._DONE_PATTERN
 
 
 def _no_notify(*a, **k):
@@ -108,3 +112,35 @@ def test_no_nudge_for_plain_answer():
     s.process_conversation("你好")
     assert s.executed == []
     assert not any("只描述了计划" in o for o in s.outputs)
+
+
+def test_no_nudge_for_delivery_summary_with_tool_names():
+    """实测误判：完成总结里提到工具名 + 「执行」二字，被当成只说不做。"""
+    s = _Stub([])
+    summary = (
+        "全部完成，逐项核对：calc.py 与 tests/test_calc.py 已写入；"
+        "cmd_executor 运行输出 all tests passed；读不存在的文件时回执带 [执行失败]。"
+    )
+    assert s._should_nudge(summary) is False
+
+
+def test_no_nudge_when_done_signal_present():
+    s = _Stub([])
+    for text in (
+        "已完成，接下来我建议用 code_editor 看一下。",
+        "我先用 code_editor 跑了一遍，测试通过了。",
+        "结果如下：用 cmd_executor 执行，输出为 hello。",
+    ):
+        assert s._should_nudge(text) is False, text
+
+
+def test_nudge_still_fires_for_real_plan():
+    """修过头防线：真的只有计划、什么都没做时必须催。"""
+    s = _Stub([])
+    for text in (
+        "我将调用 code_editor 查看文件结构。",
+        "我先用 code_editor 看一下项目结构，然后再改。",
+        "接下来用 cmd_executor 跑一下测试。",
+    ):
+        assert s._should_nudge(text) is True, text
+    
