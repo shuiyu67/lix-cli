@@ -724,6 +724,43 @@ class TestCoreImports:
         assert spec is not None
 
 
+class TestFileManagerDirMisuse:
+    """把目录当文件用时，回执要说清是目录，而不是「文件不存在」或 Errno 13。
+
+    实测：read 一个目录回「文件不存在: <该目录>」，write 到目录回
+    「文件操作错误: [Errno 13] Permission denied」——模型会以为路径拼错，
+    换个斜杠再试一轮。
+    """
+
+    @pytest.fixture
+    def fm(self):
+        mod = load_module("file_manager", os.path.join(PLUGINS_DIR, "file_manager.py"))
+        return plugin_class(mod)()
+
+    def test_read_directory_points_to_list(self, fm, tmp_path):
+        out = as_text(fm.execute(operation="read", path=str(tmp_path)))
+        assert "是目录" in out and "list" in out, out
+        assert "不存在" not in out
+
+    def test_write_to_directory_rejected(self, fm, tmp_path):
+        out = as_text(fm.execute(operation="write", path=str(tmp_path), content="x"))
+        assert "目标是目录" in out, out
+        assert "Errno" not in out
+
+    def test_copy_into_directory_reports_final_path(self, fm, tmp_path):
+        src = tmp_path / "a.txt"
+        src.write_text("x")
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        out = as_text(fm.execute(operation="copy", path=str(src), destination=str(sub)))
+        assert str(sub / "a.txt") in out, out
+
+    def test_unknown_operation_not_repeated(self, fm, tmp_path):
+        out = as_text(fm.execute(operation="frobnicate", path=str(tmp_path)))
+        assert out.count("不支持的操作") == 1, out
+        assert "未知操作 'frobnicate'" in out, out
+
+
 class TestFileManagerRecursive:
     """list 曾经无视 recursive=true，子目录只显示一行，模型得换 dir /s /b 才看得到。"""
 

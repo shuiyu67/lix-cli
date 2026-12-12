@@ -211,7 +211,8 @@ class LiuginSkill(Skill):
 
         if operation not in rules or operation not in handlers:
             supported = ", ".join(rules.keys()) or "（无）"
-            return SkillResult(success=False, error=f"不支持的操作 '{operation}'。支持: {supported}")
+            # 前缀已经会加上「不支持的操作」，这里不再重复同一句话
+            return SkillResult(success=False, error=f"未知操作 '{operation}'。支持: {supported}")
 
         parts = self._build_parts(kwargs, rules[operation])
         return self._wrap(handlers[operation](*parts))

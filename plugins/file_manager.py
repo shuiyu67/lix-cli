@@ -53,6 +53,9 @@ class Liugin(LiuginSkill):
     协议：Skill（参数全程 dict，执行入口 execute(**kwargs)）
     """
 
+    _SUPPORTED = ("list", "read", "write", "append", "copy", "move",
+                  "delete", "search", "info", "mkdir")
+
     def __init__(self):
         super().__init__()
         self.name = "file_manager"
@@ -200,7 +203,10 @@ class Liugin(LiuginSkill):
                     parts += ["-c", str(content)]
 
             else:
-                return ToolResult.fail(f"不支持的操作 '{operation}'", ErrorCode.UNSUPPORTED_OP)
+                # 前缀已经会加「不支持的操作」，这里写清收到了什么、有哪些可选
+                return ToolResult.fail(
+                    f"未知操作 '{operation}'。支持: " + ", ".join(self._SUPPORTED),
+                    ErrorCode.UNSUPPORTED_OP)
 
             handlers = {
                 "list": self._op_list,
@@ -353,6 +359,10 @@ class Liugin(LiuginSkill):
                 i += 1
             i += 1
 
+        if os.path.isdir(file_path):
+            return ToolResult.fail(
+                f"是目录，不能当文件读。看目录内容请用 list: {file_path}",
+                ErrorCode.INVALID_ARGS)
         if not os.path.isfile(file_path):
             return ToolResult.missing_path("文件", file_path)
 
@@ -392,6 +402,8 @@ class Liugin(LiuginSkill):
             i += 1
         if content is None:
             return ToolResult.missing("内容 (-c 参数)")
+        if os.path.isdir(fp):
+            return ToolResult.fail(f"目标是目录，不能当文件写: {fp}", ErrorCode.INVALID_ARGS)
         os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
         with open(fp, 'w', encoding='utf-8') as f:
             f.write(content)
@@ -429,6 +441,10 @@ class Liugin(LiuginSkill):
         src, dst = _resolve_cross_platform_path(args[0]), _resolve_cross_platform_path(args[1])
         if not os.path.exists(src):
             return ToolResult.missing_path("源文件", src)
+        # 目标是已存在的目录时，文件会落到 <目录>/<源文件名> 下。
+        # 回执只写目录名，模型会以为产物叫 dst，下一轮去读 dst 就读到目录了。
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         if os.path.isfile(src):
             shutil.copy2(src, dst)
@@ -442,6 +458,8 @@ class Liugin(LiuginSkill):
         src, dst = _resolve_cross_platform_path(args[0]), _resolve_cross_platform_path(args[1])
         if not os.path.exists(src):
             return ToolResult.missing_path("源文件", src)
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         shutil.move(src, dst)
         return ToolResult.ok(f"已移动:\n  {src}\n  → {dst}", tool_name="file_manager")
