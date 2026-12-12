@@ -113,6 +113,8 @@
   （原先 `120` 只剩 0.84px，尖角会毛刺）
 - README.md / README.en.md 改用 `<picture>` + `prefers-color-scheme`，GitHub 按主题自动选版本；
   Gitee 不支持 media query，会回退到 `<img>` 的浅色版，在其白底默认主题下正常
+- 删除根目录 `logo.png`（256×256 二次元角色头像，不透明 RGB 无 alpha）：几何 logo 上线后已被取代，
+  全仓无任何引用。历史提交 `7ada90a` 仍可追溯
 
 ### 版本号 9.0.0 → 9.1.0
 
