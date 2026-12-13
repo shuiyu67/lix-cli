@@ -20,7 +20,24 @@
 Vim 模态编辑逻辑全部在 vim_keys.py（纯函数可单测），本文件只做按键映射。
 """
 
+import os
+import sys
+
 from .constants import TEXTUAL_AVAILABLE, VERSION
+
+# ── Win32 控制台模式位 ──
+# ENABLE_WRAP_AT_EOL_OUTPUT：光标写到行尾后自动换行。底行写满时 conhost 会
+# 硬件上滚整屏，表现为"底行内容一多就整屏跳一下 + 留重影"。
+# 清掉这一位后，超出右边界的字符直接丢弃，不再触发上滚。
+_WIN_ENABLE_WRAP_AT_EOL_OUTPUT = 0x0002
+_WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+
+
+def _compute_anti_wrap_console_mode(current_mode: int) -> int:
+    """算出去掉行尾自动换行、但保留 VT 序列处理的控制台模式。"""
+    return ((int(current_mode) | _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            & ~_WIN_ENABLE_WRAP_AT_EOL_OUTPUT)
+
 
 if TEXTUAL_AVAILABLE:
     import re
@@ -1483,6 +1500,8 @@ if TEXTUAL_AVAILABLE:
             self._leader_pending = False   # ctrl+x 前缀 chord 等待态
             self._footer_left = "就绪"
             self._home_active = True
+            self._saved_win_console_mode = None   # 防卷屏改过的控制台模式，退出时要还原
+            self._win_decawm_set = False          # 是否已下发 ?7l（与上面各自独立还原）
 
         def compose(self) -> ComposeResult:
             # ── 顶栏（默认隐藏，保留供命令面板切显隐）──
@@ -1520,7 +1539,89 @@ if TEXTUAL_AVAILABLE:
             # 命令面板：同屏覆盖层（display=False 常驻，零剪枝开关）
             yield CommandPalette(id="pal-overlay")
 
+        def _disable_win_eol_wrap(self):
+            """关掉 Windows 控制台的行尾自动换行，根治底行溢出导致的整屏上滚。
+
+            只在真实 Windows 控制台里动手：无 TTY、非 win32、Headless 驱动一律跳过。
+            设置 LIX_NO_ANTI_WRAP=1 可整体禁用本机制（万一某终端上出现截断，用它自救）。
+            """
+            if sys.platform != "win32":
+                return
+            if (os.environ.get("LIX_NO_ANTI_WRAP") or "").strip() in ("1", "true", "yes"):
+                return
+            driver = getattr(self, "_driver", None)
+            if driver is not None and "Headless" in type(driver).__name__:
+                return
+            out = getattr(sys, "__stdout__", None)
+            try:
+                if out is None or not out.isatty():
+                    return
+                import ctypes
+                import msvcrt
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.GetConsoleMode.argtypes = [ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint32)]
+                kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                h_out = msvcrt.get_osfhandle(out.fileno())
+                mode = ctypes.c_uint32(0)
+                if kernel32.GetConsoleMode(ctypes.c_void_p(h_out), ctypes.byref(mode)):
+                    self._saved_win_console_mode = int(mode.value)
+                    kernel32.SetConsoleMode(ctypes.c_void_p(h_out),
+                                            ctypes.c_uint32(
+                                                _compute_anti_wrap_console_mode(mode.value)))
+                # 再补一刀 DECAWM：现代终端认这个序列，关掉后连 VT 层也不自动换行
+                if driver is not None and hasattr(driver, "write"):
+                    driver.write("\x1b[?7l")
+                    if hasattr(driver, "flush"):
+                        driver.flush()
+                    # 单独记一笔：GetConsoleMode 可能失败，但序列已经下发了，
+                    # 退出时必须补一个 ?7h，否则终端留在不换行状态
+                    self._win_decawm_set = True
+            except Exception:
+                pass
+
+        def _restore_win_eol_wrap(self):
+            """退出时把控制台模式与 DECAWM 还原，别把用户的终端搞成不换行。
+
+            DECAWM 与 Win32 模式位是两条独立路径：前者只要下发过就必须收尾，
+            不能因为 GetConsoleMode 失败就跳过。
+            """
+            saved = getattr(self, "_saved_win_console_mode", None)
+            decawm = getattr(self, "_win_decawm_set", False)
+            self._saved_win_console_mode = None
+            self._win_decawm_set = False
+            if sys.platform != "win32":
+                return
+            if saved is None and not decawm:
+                return
+            try:
+                driver = getattr(self, "_driver", None)
+                if (decawm and driver is not None
+                        and "Headless" not in type(driver).__name__
+                        and hasattr(driver, "write")):
+                    try:
+                        driver.write("\x1b[?7h")
+                        if hasattr(driver, "flush"):
+                            driver.flush()
+                    except Exception:
+                        pass
+                if saved is not None:
+                    out = getattr(sys, "__stdout__", None)
+                    if out is not None and out.isatty():
+                        import ctypes
+                        import msvcrt
+                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                        kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                        h_out = msvcrt.get_osfhandle(out.fileno())
+                        kernel32.SetConsoleMode(ctypes.c_void_p(h_out), ctypes.c_uint32(saved))
+            except Exception:
+                pass
+
+        def on_unmount(self):
+            self._restore_win_eol_wrap()
+
         def on_mount(self):
+            self._disable_win_eol_wrap()
             # 持久输出桥：cli 任意线程的输出统一进 TUI（替代 stdout，防花屏）
             self.cli.tui_output_callback = self._tui_push
             # 等待阶段桥：cli 每轮请求、每次工具执行前后调它（见 _tui_stage）
