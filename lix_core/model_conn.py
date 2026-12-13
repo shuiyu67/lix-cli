@@ -13,9 +13,16 @@ ollama 等本地服务走其自带的 /v1 兼容口（如 http://localhost:11434
 import json
 import logging
 import os
+import time
 
 import requests
 from colorama import Fore, Style
+
+# 字符 → token 的校准系数缓存：{模型名: 真实 token / 估算 token}。
+# 流式响应里拿不到 usage，只能按字符估算；任何一次拿到真实 usage
+# （非流式响应，或流式结尾 chunk 自带 usage）就更新这里的比率，
+# 之后同一个模型的估算会贴近真值。
+_TOKEN_CALIB = {}
 
 # FC 轮次里工具结果的回显前缀。_handle_fc_response 用它拼下一轮输入，
 # _build_messages_with_history 用它识别「这条 user 只是 tool 消息的回声」。
@@ -111,6 +118,20 @@ def trim_history_for_window(history, max_history):
             window = [first_user] + window
     return window
 
+def _as_thinking_map(entry, levels):
+    """读 thinking_map；老条目没有就按标签派生（与注册表同一套规则）。
+
+    规格形态：``effort:<挡位名>`` 原样下发 / ``off`` 不发思考字段。
+    """
+    tmap = entry.get("thinking_map")
+    tmap = tmap if isinstance(tmap, dict) else {}
+    try:
+        from lix_core.model_registry import derive_thinking_map
+        return derive_thinking_map(levels, tmap)
+    except Exception:
+        return {lv: str(tmap.get(lv) or f"effort:{lv}") for lv in levels or []}
+
+
 class ModelConnection:
     """一个已配置模型 = 一条 OpenAI 格式连接。"""
 
@@ -152,7 +173,8 @@ class ModelConnection:
         self.thinking_levels = [str(x) for x in levels]
         self.thinking_level = str(entry.get("thinking_default") or
                                  (self.thinking_levels[0] if self.thinking_levels else ""))
-        self.thinking_on = True     # 无挡位时用这个开关控制是否思考
+        self.thinking_on = True     # 未登记挡位时用这个开关控制是否思考
+        self.thinking_map = _as_thinking_map(entry, self.thinking_levels)
 
         # 对话历史
         self.conversation_history = []
@@ -164,6 +186,11 @@ class ModelConnection:
 
         # 最近一次请求的 token 用量（供 token 感知压缩使用）
         self.last_prompt_tokens = None
+
+        # 生成速度统计（TUI 用它显示 tok/s）。流式拿不到 usage，
+        # 这里按字符估算，并在拿到真实 usage 时自动校准。
+        self.speed_stats = {}
+        self._speed_reset()
 
         # 思考标记（兼容深度思考模型）
         self.thinking_start_marker = "<think>"
@@ -227,6 +254,7 @@ class ModelConnection:
         self.thinking_level = str(m.get("thinking_default") or
                                  (self.thinking_levels[0] if self.thinking_levels else ""))
         self.thinking_on = True
+        self.thinking_map = _as_thinking_map(m, self.thinking_levels)
         model_registry.set_current(name)
         return True
 
@@ -281,6 +309,7 @@ class ModelConnection:
 
     def generate_response(self, user_input, tool_results=None, system_prompt=None, tools=None):
         """生成 AI 响应（OpenAI chat.completions 格式，含 FC 与降级重试）"""
+        self._speed_reset()
         try:
             if not self.base_url:
                 return "错误: 模型的 base_url 未配置，请用 /model add 添加模型"
@@ -305,11 +334,14 @@ class ModelConnection:
                 body["max_tokens"] = self.max_output
 
             # 思考挡位：只在模型声明支持思考时下发
-            #   · 声明了挡位 → OpenAI 兼容的 reasoning_effort
-            #   · 没声明挡位 → 只在关闭思考时明确下发 enable_thinking=false
+            #   · 挡位标签能翻出档位名 → OpenAI 兼容的 reasoning_effort
+            #   · 标签是 off / 翻不出        → 不带上该字段
+            #   · 无挡位且被手动关思考       → 明确下发 enable_thinking=false
             if getattr(self, "thinking", False):
-                if getattr(self, "thinking_level", ""):
-                    body["reasoning_effort"] = self.thinking_level
+                eff = (self._thinking_spec()
+                       if hasattr(self, "_thinking_spec") else "")
+                if eff:
+                    body["reasoning_effort"] = eff
                 elif not bool(getattr(self, "thinking_on", True)):
                     body["enable_thinking"] = False
 
@@ -381,10 +413,15 @@ class ModelConnection:
                     # 部分厂商（DeepSeek / 讯飞等）把思考单独放在 reasoning_content
                     reasoning = message.get("reasoning_content") or message.get("reasoning")
                     if reasoning:
+                        self._speed_add(str(reasoning), thinking=True)
                         self._output_thinking(str(reasoning))
                     if ai_response:
                         ai_response = ai_response.encode("utf-8", "replace").decode("utf-8")
                         ai_response = self._process_thinking_content(ai_response)
+                        self._speed_add(ai_response)
+                    # 非流式拿到的是真值，顺手校准估算比率（下次流式更准）
+                    if isinstance(usage, dict):
+                        self._speed_calibrate(usage.get("completion_tokens"))
                     return ai_response or ""
                 else:
                     return f"API 返回格式错误: {response_data}"
@@ -461,8 +498,36 @@ class ModelConnection:
 
     # ── 协议适配路径（非 OpenAI Chat 格式）──
 
+    def _thinking_spec(self):
+        """当前挡位标签对应的下发档位名；None = 请求里不放思考字段。
+
+        ``off`` = 本地不下发（服务端用自身默认值），与 ``none``（显式发
+        ``none``，只有 GPT-5.6+ 认）区分开。标签查 thinking_map，查不到按
+        ``effort:<标签>`` 兜底，所以手改 config 直接写 ``"high"`` 也生效。
+        """
+        if not getattr(self, "thinking", False):
+            return None
+        label = str(getattr(self, "thinking_level", "") or "").strip()
+        if not label:
+            return None
+        tmap = getattr(self, "thinking_map", None)
+        spec = (tmap or {}).get(label)
+        if spec is None:
+            spec = "off" if label == "off" else f"effort:{label}"
+        spec = str(spec).strip()
+        if not spec or spec == "off":
+            return None
+        if spec.startswith("effort:"):
+            return spec.split(":", 1)[1].strip() or None
+        return None      # 未知规格不发，不猜
+
     def _thinking_payload(self):
-        """把思考挡位翻成各协议自己的字段。没有可下发的就返回 None。"""
+        """把思考挡位翻成各协议自己的字段。没有可下发的就返回 None。
+
+        本版只覆盖 OpenAI 兼容协议（openai_chat / openai_responses）。
+        anthropic / google 两路维持原状：只读 thinking_budget，而配置里没有
+        该字段，实际恒不发 —— 不在本版范围。
+        """
         if not getattr(self, "thinking", False):
             return None
         proto = getattr(self, "protocol", "openai_chat")
@@ -474,8 +539,8 @@ class ModelConnection:
             return ({"thinkingBudget": budget}
                     if budget > 0 else None)
         if proto == "openai_responses":
-            level = getattr(self, "thinking_level", "")
-            return {"effort": level} if level else None
+            eff = self._thinking_spec()
+            return {"effort": eff} if eff else None
         return None
 
     def _generate_by_protocol(self, messages, tools):
@@ -537,11 +602,13 @@ class ModelConnection:
             for ev in adapter.iter_stream(resp.iter_lines(chunk_size=1)):
                 if ev.type == "text":
                     pieces.append(ev.text)
+                    self._speed_add(ev.text)
                     try:
                         on_delta(ev.text)
                     except Exception:
                         pass
                 elif ev.type == "reasoning":
+                    self._speed_add(ev.text, thinking=True)
                     if on_think is not None:
                         try:
                             on_think(ev.text)
@@ -682,6 +749,128 @@ class ModelConnection:
                 pass
         print(f"{Fore.LIGHTBLACK_EX}[思考] {text}{Style.RESET_ALL}")
 
+    # ── 生成速度统计 ──────────────────────────────────────────────
+    # 只做一件事：记录「第一个增量何时到、一共多少字符」，据此算 tok/s。
+    # 不改请求体、不改协议参数 —— 传 stream_options.include_usage 虽然能拿到
+    # 真值，但很多中转站不认这个参数会直接 400，为了一个数字不值得冒险。
+    # 端点自己吐 usage 时（DeepSeek 等会在结尾 chunk 带）顺手用来校准。
+
+    def _speed_reset(self):
+        now = time.monotonic()
+        self.speed_stats = {
+            "model": getattr(self, "model", ""),
+            "t0": now,          # 请求发出时刻
+            "ttft": None,       # 第一个增量到达耗时
+            "last": now,        # 最后一个增量到达时刻
+            "chars": 0,         # 正文累计字符
+            "think_chars": 0,   # 思考累计字符
+            "est": 0.0,         # 累计估算 token（已乘校准系数）
+            "marks": [],        # 滑动窗口 [时间, token] —— 用于计算瞬时速度
+            "usage_tokens": None,   # 服务端给的真值（有则优先）
+        }
+
+    def _estimate_tokens(self, text):
+        """按字符估算 token 数。
+
+        中日韩字符约 1 字 1 token，ASCII 约 3.5 字符 1 token。
+        有校准系数时按系数缩放 —— 这个函数只做估算，不追求精确。
+        """
+        cjk = 0
+        for ch in text:
+            o = ord(ch)
+            if 0x4E00 <= o <= 0x9FFF or 0x3040 <= o <= 0x30FF or 0xAC00 <= o <= 0xD7AF:
+                cjk += 1
+        tok = cjk + (len(text) - cjk) / 3.5
+        cal = _TOKEN_CALIB.get(getattr(self, "model", ""))
+        if cal:
+            tok *= cal
+        return tok
+
+    def _speed_add(self, text, thinking=False):
+        """流式收到一段增量时调用。thinking=True 表示这是思考内容的增量。"""
+        s = getattr(self, "speed_stats", None)
+        if not s or not text:
+            return
+        now = time.monotonic()
+        if s["ttft"] is None:
+            s["ttft"] = now - s["t0"]
+        s["last"] = now
+        if thinking:
+            s["think_chars"] += len(text)
+        else:
+            s["chars"] += len(text)
+        tok = self._estimate_tokens(text)
+        if tok <= 0:
+            return
+        s["est"] += tok
+        marks = s["marks"]
+        # 同一时刻挤进来的一堆碎片合并成一条，避免窗口里堆几千个小项
+        if marks and now - marks[-1][0] < 0.05:
+            marks[-1][1] += tok
+        else:
+            marks.append([now, tok])
+        cut = now - 2.5
+        while marks and marks[0][0] < cut:
+            marks.pop(0)
+
+    def _speed_calibrate(self, completion_tokens):
+        """拿到真实 completion_tokens 后修正字符 → token 的系数。"""
+        s = getattr(self, "speed_stats", None)
+        if not s or not completion_tokens or completion_tokens <= 0:
+            return
+        try:
+            s["usage_tokens"] = int(completion_tokens)
+        except (TypeError, ValueError):
+            return
+        # 用未校准的估算做分母：把当前的 est 除回去就是原始估算
+        cal = _TOKEN_CALIB.get(getattr(self, "model", "")) or 1.0
+        raw_base = s["est"] / cal if s["est"] else 0.0
+        if raw_base > 0:
+            ratio = s["usage_tokens"] / raw_base
+            # 夹在 0.3~3 之间：端点若是把 prompt token 也算进来，
+            # 比率会飙到离谱，那种样本不能用于校准。
+            if 0.3 <= ratio <= 3.0:
+                _TOKEN_CALIB[getattr(self, "model", "")] = ratio
+
+    def speed_snapshot(self):
+        """给 UI 用的只读快照。算不出速度时返回 None（别显示 0 tok/s 骗人）。"""
+        s = getattr(self, "speed_stats", None)
+        if not s or s.get("t0") is None:
+            return None
+        now = time.monotonic()
+        # 用「最后一个增量的时刻」而不是「此刻」：流结束后 avg 必须固化，
+        # 否则用户过 10 秒再看，均速会被越摊越低。
+        elapsed = s["last"] - s["t0"]
+        if elapsed < 0.2:
+            return None
+        total = s["chars"] + s["think_chars"]
+        if total <= 0:
+            return None
+        # 瞬时速度：最近 2 秒的估算 token / 这 2 秒的真实跨度。
+        # 用「距第一个增量的时长」做分母，把首字延迟排除在外，
+        # 否则一开始速度会被首字时间拖得极低。
+        marks = [m for m in s["marks"] if now - m[0] <= 2.0]
+        if marks:
+            span = min(2.0, max(now - marks[0][0], 0.25))
+            inst = sum(m[1] for m in marks) / span
+        else:
+            # 流已结束超过 2 秒：瞬时速度无从谈起，但总量与均速仍然有效，
+            # 不能因为窗口空了就把整份快照丢掉——那样延迟渲染的小结局会静默消失。
+            inst = 0.0
+        tok = s["usage_tokens"] if s["usage_tokens"] else s["est"]
+        avg = tok / elapsed if elapsed > 0 else 0.0
+        return {
+            "elapsed": elapsed,
+            "ttft": s["ttft"],
+            "tokens": int(round(tok)),
+            "exact": bool(s["usage_tokens"]),
+            "tps_now": inst,
+            "tps_avg": avg,
+            "chars": s["chars"],
+            "think_chars": s["think_chars"],
+            "generating": (now - s["last"]) < 1.0,
+        }
+
     def _stream_chat(self, api_url, body, on_delta):
         """SSE 流式请求。
 
@@ -723,6 +912,11 @@ class ModelConnection:
                     obj = json.loads(payload)
                 except Exception:
                     continue
+                # 有些端点（DeepSeek 等）会在结尾 chunk 带 usage，
+                # 这时 even 没有 choices 也要先读它，用于校准估算比率
+                u = obj.get("usage")
+                if isinstance(u, dict):
+                    self._speed_calibrate(u.get("completion_tokens"))
                 choices = obj.get("choices") or []
                 if not choices:
                     continue
@@ -730,12 +924,14 @@ class ModelConnection:
                 piece = delta.get("content")
                 if piece:
                     pieces.append(piece)
+                    self._speed_add(piece)
                     try:
                         on_delta(piece)
                     except Exception:
                         pass
                 rsn = delta.get("reasoning_content") or delta.get("reasoning")
                 if rsn:
+                    self._speed_add(str(rsn), thinking=True)
                     if on_think is not None:
                         try:
                             on_think(str(rsn))

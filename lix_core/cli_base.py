@@ -486,14 +486,50 @@ class BaseAICLI:
             video_input = _yes("支持视频输入?")
             audio_input = _yes("支持音频输入?")
             thinking = _yes("支持思考（推理）?")
-            thinking_levels, thinking_default = [], ""
+            thinking_levels, thinking_default, thinking_map = [], "", {}
             if thinking:
-                raw = input(f"{Fore.CYAN}  思考挡位（常见 minimal/low/medium/high，"
-                            f"多个用逗号分隔）[默认 low,medium,high]: {Style.RESET_ALL}").strip()
-                levels = [x.strip() for x in (raw or "low,medium,high").replace("，", ",").split(",")
-                          if x.strip()]
-                thinking_levels = levels
-                thinking_default = levels[0] if levels else ""
+                from lix_core.model_registry import (
+                    THINKING_LEVEL_CANDIDATES, _looks_like_level)
+                cands = list(THINKING_LEVEL_CANDIDATES)
+                print(f"{Fore.CYAN}  挡位：{'/'.join(cands)}；"
+                      f"自定义写 标签=档位（如 省=low,死磕=max）；off = 不下发{Style.RESET_ALL}")
+                raw = input(f"{Fore.CYAN}  多个用逗号分隔 [默认 low,medium,high]: "
+                            f"{Style.RESET_ALL}").strip()
+                levels, tmap = [], {}
+                for token in (raw or "low,medium,high").replace("，", ",").replace(" ", ",").split(","):
+                    token = token.strip()
+                    if not token:
+                        continue
+                    if token.isdigit():
+                        idx = int(token) - 1
+                        if not (0 <= idx < len(cands)):
+                            print(f"{Fore.RED}挡位编号越界：{token}（可选 1-{len(cands)}）"
+                                  f"{Style.RESET_ALL}")
+                            return None
+                        label = cands[idx]
+                        levels.append(label)
+                        tmap[label] = f"effort:{label}"
+                        continue
+                    label, sep, spec = token.partition("=")
+                    label, spec = label.strip(), spec.strip().lower()
+                    if sep:
+                        if not label or not spec:
+                            print(f"{Fore.RED}自定义挡位要写成 标签=档位：{token}{Style.RESET_ALL}")
+                            return None
+                        levels.append(label)
+                        tmap[label] = "off" if spec in ("off", "关") else f"effort:{spec}"
+                        continue
+                    low = token.lower()
+                    if not _looks_like_level(low) and low not in ("off", "关"):
+                        print(f"{Fore.RED}自定义标签要写成 标签=档位，比如 {token}=high"
+                              f"{Style.RESET_ALL}")
+                        return None
+                    levels.append(low)
+                    tmap[low] = "off" if low in ("off", "关") else f"effort:{low}"
+                uniq = list(dict.fromkeys(levels))
+                thinking_levels = uniq
+                thinking_default = uniq[0] if uniq else ""
+                thinking_map = {k: tmap.get(k, "") for k in uniq}
         except (EOFError, KeyboardInterrupt):
             return None
         return {
@@ -502,7 +538,7 @@ class BaseAICLI:
             "max_input": max_input_tokens, "max_output": int(max_output),
             "image_input": image_input, "video_input": video_input, "audio_input": audio_input,
             "thinking": thinking, "thinking_levels": thinking_levels,
-            "thinking_default": thinking_default,
+            "thinking_default": thinking_default, "thinking_map": thinking_map,
         }
 
     def _format_test_result(self, r):

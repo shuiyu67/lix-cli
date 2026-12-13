@@ -16,23 +16,40 @@
 其 name 取 model 值（空则 "default"）。
 """
 
+import time
+
 from lix_core.config import load_config, save_config
 
 # ── 模型能力/限额字段（添加模型时必须由用户输入；旧条目自动补默认）──
 
 MODEL_EXTRA_DEFAULTS = {
+    "protocol": "openai_chat",  # 线缆格式：openai_chat / openai_responses / anthropic / google
+    "last_used_at": 0,         # 最近一次被切成当前模型的时间（epoch 秒）；0 = 从未
     "max_input": 131072,       # 上下文（token）；= 128K，用户未填时的兜底
     "max_output": 4096,        # 最大输出（token）
     "image_input": False,      # 支持图片输入
     "video_input": False,      # 支持视频输入
     "audio_input": False,      # 支持音频输入
     "thinking": False,         # 支持思考（推理）
-    "thinking_levels": [],     # 支持的挡位，如 ["low", "medium", "high"]
-    "thinking_default": "",    # 默认挡位（空 = 不显式下发）
+    "thinking_levels": [],     # 挡位标签，可自定义，如 ["省", "标准", "死磕"]
+    "thinking_default": "",    # 默认挡位标签（空 = 不显式下发）
+    "thinking_map": {},        # 标签 -> 下发规格：effort:<挡位名> 或 off
 }
 
-# 业界常见的思考挡位枚举（档位名各家长得差不多，这里给候选，允许自定义）
-THINKING_LEVEL_CANDIDATES = ("minimal", "low", "medium", "high")
+# 思考挡位名全集（OpenAI 兼容 reasoning_effort 的合法取值；各模型只支持其中一部分）
+THINKING_LEVEL_CANDIDATES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+# 未显式指定时给的默认挡位：只取普遍被接受的三个，避免中转站直接 400
+DEFAULT_THINKING_LEVELS = ("low", "medium", "high")
+
+# 非默认挡位的支持范围（向导里标注，避免用户以为传了就有用）
+THINKING_LEVEL_NOTES = {
+    "none": "GPT-5.6+ 才真关思考；老模型传了会 400",
+    "minimal": "GPT-5.6+ 已删；火山等端点仍支持",
+    "xhigh": "需 gpt-5.2+ / DeepSeek",
+    "max": "需 gpt-5.6+ / DeepSeek / Qwen3.6",
+    "ultra": "仅 DeepSeek V4.1 Flash",
+}
 
 # ── 上下文单位（用户输入按 K，存储按 token）──
 
@@ -71,11 +88,61 @@ def format_context_k(tokens):
     return f"{n / CONTEXT_K:.0f}K" if n >= CONTEXT_K else str(n)
 
 
+def _looks_like_level(label):
+    """标签本身能否直接当档位名下发（纯 ASCII 单词）。
+
+    中文/自定义标签必须显式登记映射，否则 ``effort:死磕`` 这种值服务端
+    一定拒，不能靠兜底猜。
+    """
+    label = str(label or "")
+    if not label or not label.isascii() or not label[0].isalpha():
+        return False
+    return all(c.isalnum() or c in "-_" for c in label)
+
+
+def derive_thinking_map(levels, tmap=None):
+    """把挡位标签列表补成 {标签: 下发规格}。
+
+    规格只有两种形态：
+        ``effort:<挡位名>`` —— 原样作为 reasoning_effort / reasoning.effort 下发
+        ``off``             —— 请求里不带思考字段，用服务端默认
+        ``""``              —— 未登记，不下发（自定义标签没给映射时的状态）
+
+    只有标签本身像档位名（``low`` / ``xhigh`` / ``max``）才按标签兜底；
+    中文等自定义标签不给映射就是 ``""``，避免生成服务端不认的 ``effort:死磕``。
+    老配置（只有 thinking_levels）因此读出来就能直接用，不需要手工迁移。
+    """
+    tmap = tmap if isinstance(tmap, dict) else {}
+    out = {}
+    for lv in levels or []:
+        label = str(lv).strip()
+        if not label:
+            continue
+        spec = tmap.get(label)
+        if spec is None:
+            if label == "off":
+                spec = "off"
+            elif _looks_like_level(label):
+                spec = f"effort:{label}"
+            else:
+                spec = ""
+        out[label] = str(spec).strip()
+    # map 里多出来、levels 没列的项保留下来：用户可能先删了标签再改回去
+    for label, spec in tmap.items():
+        out.setdefault(str(label), str(spec).strip())
+    return out
+
+
 def with_defaults(m):
-    """补齐新字段（不动已有值）"""
+    """补齐新字段（不动已有值），并把挡位标签派生成长度一致的 thinking_map"""
     out = dict(m)
     for k, v in MODEL_EXTRA_DEFAULTS.items():
-        out.setdefault(k, v)
+        out.setdefault(k, dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+    levels = out.get("thinking_levels") or []
+    if isinstance(levels, str):
+        levels = [x.strip() for x in levels.replace("，", ",").split(",") if x.strip()]
+    out["thinking_levels"] = [str(x).strip() for x in levels if str(x).strip()]
+    out["thinking_map"] = derive_thinking_map(out["thinking_levels"], out.get("thinking_map"))
     return out
 
 
@@ -232,23 +299,55 @@ def get_model(name=None, cfg=None):
 
 
 def set_current(name):
-    """把 current 指针指向 name 并落盘。name 必须存在，否则返回 False。"""
+    """把 current 指针指向 name 并落盘，同时记下这次切换的时间。
+
+    name 必须存在，否则返回 False。
+    """
     cfg = _load()
     block = _openai_block(cfg)
     models = block.get("models") or []
-    if not any(m.get("name") == name for m in models):
+    target = next((m for m in models if m.get("name") == name), None)
+    if target is None:
         return False
     block["current"] = name
+    target["last_used_at"] = int(time.time())
     _persist(cfg)
     return True
+
+
+def recent_order(models):
+    """按最近使用时间倒序排模型；从未用过的保持原顺序排在后面。
+
+    用于选择器把常用的几条顶上去，不打乱 config.json 里的书写顺序。
+    """
+    indexed = list(enumerate(models))
+    indexed.sort(key=lambda pair: (-int(pair[1].get("last_used_at") or 0), pair[0]))
+    return [m for _, m in indexed]
+
+
+def _normalize_protocol_field(entry):
+    """把 entry 的 protocol 归一成规范值（claude→anthropic、gemini→google 等）。
+
+    没写 protocol 就原样返回，交给 with_defaults 兜底成 openai_chat。
+    """
+    if not (entry or {}).get("protocol"):
+        return entry
+    try:
+        from lix_core.protocols import normalize_protocol
+    except Exception:
+        return entry
+    out = dict(entry)
+    out["protocol"] = normalize_protocol(entry["protocol"])
+    return out
 
 
 def add_model(entry):
     """新增或更新模型，落盘并返回其 name。
 
-    entry: {"name", "base_url", "api_key", "model"}。同名则更新。
+    entry: {"name", "base_url", "api_key", "model", "protocol"?}。同名则更新。
     首次添加会从扁平配置迁移出第一条隐式模型，且保持 current 不跳变。
     """
+    entry = _normalize_protocol_field(entry)
     name = (entry.get("name") or "").strip()
     if not name:
         raise ValueError("模型 name 不能为空")
@@ -324,12 +423,15 @@ def _test_by_protocol(entry, protocol, timeout=12):
 
     adapter = get_adapter(protocol)
     result["hint"] = f"{protocol} 格式：直接发最小请求探测（该格式无 /models 口）"
+    # responses 端点同样要把挡位带上，否则挡位名被拒这件事测不出来
+    eff = thinking_effort_of(entry) if protocol == "openai_responses" else None
+    thinking = {"effort": eff} if eff else None
     try:
         url = adapter.build_url(base, model, stream=False)
         headers = adapter.build_headers(key, extra)
         body = adapter.build_body(
             model, [{"role": "user", "content": "ping"}],
-            max_tokens=1, stream=False)
+            max_tokens=16 if thinking else 1, stream=False, thinking=thinking)
         r = requests.post(url, json=body, headers=headers, timeout=timeout)
         result["latency_ms"] = int((time.time() - started) * 1000)
         if r.status_code == 200:
@@ -345,6 +447,24 @@ def _test_by_protocol(entry, protocol, timeout=12):
         result["latency_ms"] = int((time.time() - started) * 1000)
         result["error"] = f"{protocol} 探测失败: {type(e).__name__}: {e}"
     return result
+
+
+def thinking_effort_of(entry):
+    """从条目算出要下发的 ``reasoning_effort``；None = 不下发。
+
+    与 ModelConnection._thinking_spec 同一套规则：查 thinking_map 的
+    ``effort:<档位名>``，``off`` 与未知规格一律不下发。
+    """
+    m = with_defaults(entry or {})
+    if not m.get("thinking"):
+        return None
+    label = str(m.get("thinking_default") or "").strip()
+    if not label:
+        return None
+    spec = str((m.get("thinking_map") or {}).get(label) or "").strip()
+    if spec.startswith("effort:"):
+        return spec.split(":", 1)[1].strip() or None
+    return None
 
 
 def test_model_connection(entry, timeout=12):
@@ -429,12 +549,20 @@ def test_model_connection(entry, timeout=12):
             "max_tokens": 1,
             "stream": False,
         }
+        # 测连就把挡位带上：端点不认这个挡位名时这里直接 400，
+        # 不用等用户真正对话才发现。reasoning 模型在 1 token 下必 400，故放宽。
+        eff = thinking_effort_of(entry)
+        if eff:
+            body["reasoning_effort"] = eff
+            body["max_tokens"] = 16
         r = requests.post(base + "/chat/completions", json=body, headers=headers, timeout=timeout)
         if r.status_code == 200:
             result["chat_ok"] = True
         else:
             snippet = (r.text or "").strip().replace("\n", " ")[:180]
             result["error"] = f"chat/completions HTTP {r.status_code}: {snippet}"
+            if eff and "reasoning" in snippet.lower():
+                result["hint"] = f"挡位 {eff} 可能不被该端点接受，换个挡位再试"
     except Exception as e:
         result["error"] = f"chat/completions 失败: {type(e).__name__}: {e}"
 

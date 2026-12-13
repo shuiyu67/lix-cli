@@ -208,6 +208,11 @@ if TEXTUAL_AVAILABLE:
         max-height: 16;
         scrollbar-color: {_Theme.BORDER};
     }}
+    #pal-detail {{
+        height: 1;
+        padding: 1 1 0 1;
+        color: {_Theme.TEXT_DIM};
+    }}
     .pal-item {{
         padding: 0 1;
         color: {_Theme.TEXT};
@@ -859,6 +864,7 @@ if TEXTUAL_AVAILABLE:
             self._open = False
             self._on_pick = None
             self._pool = []
+            self._keys = {}
 
         def compose(self) -> ComposeResult:
             with Container(id="pal-box"):
@@ -867,10 +873,24 @@ if TEXTUAL_AVAILABLE:
                 with VerticalScroll(id="pal-list"):
                     for i in range(self.POOL_SIZE):
                         yield Static("", classes="pal-item", markup=False, id=f"pal-row-{i}")
+                yield Static("", id="pal-detail", markup=False)
 
         def on_mount(self):
             self._pool = [self.query_one(f"#pal-row-{i}") for i in range(self.POOL_SIZE)]
             self._render_list()
+
+        def _detail_of(self, item):
+            """条目第 5 位是可选的详情文本（模型面板用它显示高亮项的规格）"""
+            return item[4] if len(item) > 4 else ""
+
+        def _paint_detail(self):
+            text = ""
+            if self._filtered and 0 <= self._cursor < len(self._filtered):
+                text = self._detail_of(self._filtered[self._cursor]) or ""
+            try:
+                self.query_one("#pal-detail", expect_type=Static).update(text)
+            except Exception:
+                pass
 
         # ── 开关 ──
 
@@ -887,15 +907,20 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     pass
 
-        def open(self, items, on_pick, title=None, placeholder=None):
+        def open(self, items, on_pick, title=None, placeholder=None, select=None, keys=None):
             self._items = items
             self._filtered = list(items)
             self._cursor = 0
             self._offset = 0
             self._on_pick = on_pick
+            self._keys = dict(keys or {})
             self._open = True
             self.display = True
             self._set_base_visible(False)
+            # 打开时把光标预置到指定项（模型面板用它定位当前模型）
+            if isinstance(select, int) and 0 <= select < len(self._filtered):
+                self._cursor = select
+                self._offset = max(0, min(select, max(0, len(self._filtered) - self.POOL_SIZE)))
             if title:
                 try:
                     self.query_one("#pal-title", expect_type=Static).update(title)
@@ -920,6 +945,7 @@ if TEXTUAL_AVAILABLE:
             if not self._open:
                 return
             self._open = False
+            self._keys = {}
             self.display = False
             self._set_base_visible(True)
             cb = self._on_pick
@@ -941,6 +967,16 @@ if TEXTUAL_AVAILABLE:
 
         def on_key(self, event):
             if not self._open:
+                return
+            if event.key in self._keys:
+                event.prevent_default(); event.stop()
+                fn = self._keys[event.key]
+                cur = self._filtered[self._cursor] if self._filtered else None
+                self.close(None)
+                try:
+                    fn(cur)
+                except Exception:
+                    pass
                 return
             if event.key == "up":
                 event.prevent_default(); event.stop()
@@ -976,6 +1012,7 @@ if TEXTUAL_AVAILABLE:
                 self._pool[0].display = True
                 for w in self._pool[1:]:
                     w.display = False
+                self._paint_detail()
                 return
 
             # 窗口跟随光标
@@ -988,7 +1025,7 @@ if TEXTUAL_AVAILABLE:
             window = items[self._offset:self._offset + self.POOL_SIZE]
             for i, w in enumerate(self._pool):
                 if i < len(window):
-                    label, desc, kind, _ = window[i]
+                    label, desc, kind = window[i][:3]
                     mark = {"cmd": "›", "tool": "⚙", "engine": "◈", "session": "≡"}.get(kind, "·")
                     w.update(f"  {mark} {label:<18} {desc[:42]}")
                     w.display = True
@@ -1006,6 +1043,7 @@ if TEXTUAL_AVAILABLE:
                     self._pool[self._cursor - self._offset].scroll_visible(animate=False)
             except Exception:
                 pass
+            self._paint_detail()
 
         @on(Input.Changed, "#pal-input")
         def _on_filter(self, event):
@@ -2196,6 +2234,25 @@ if TEXTUAL_AVAILABLE:
 
         STAGE_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
+        def _stage_speed_text(self):
+            """正在流式接收时追加「· ≈128 tok/s」；拿不到速度就返回空串。
+
+            数字带 ≈ 表示按字符估算（流式里拿不到真 token 数）；
+            端点自己吐了 usage 才会显示真值（无 ≈）。
+            """
+            try:
+                eng = getattr(self.cli, "current_engine", None)
+                snap = eng.speed_snapshot() if eng is not None else None
+            except Exception:
+                return ""
+            if not snap or not snap.get("generating"):
+                return ""
+            tps = snap.get("tps_now") or 0
+            if tps < 1:
+                return ""
+            mark = "" if snap.get("exact") else "≈"
+            return f"  ·  {mark}{tps:.0f} tok/s"
+
         def _stage_paint(self):
             """重绘指示条。秒数持续增长 = 进程还活着，这是防误判最直接的信号。"""
             if self._stage_depth <= 0:
@@ -2210,7 +2267,7 @@ if TEXTUAL_AVAILABLE:
             self._stage_frame += 1
             el = int(time.monotonic() - self._stage_t0)
             try:
-                w.update(f"  {spin} {self._stage_text}  {el}s")
+                w.update(f"  {spin} {self._stage_text}  {el}s{self._stage_speed_text()}")
             except Exception:
                 pass
 
@@ -2240,6 +2297,12 @@ if TEXTUAL_AVAILABLE:
                     self._stage_depth = max(0, self._stage_depth - 1)
                     if self._stage_depth == 0:
                         w.remove_class("active")
+                        # 文本一并清空：只靠 CSS 隐藏的话，万一某个主题改了
+                        # display 规则，旧速度数字会以残影留在底行
+                        try:
+                            w.update("")
+                        except Exception:
+                            pass
                     else:
                         self._stage_text = "思考中"
                         self._stage_paint()
@@ -2825,25 +2888,52 @@ if TEXTUAL_AVAILABLE:
 
         # ── 设置类命令：敲命令直接进 TUI 选择器（复用命令面板浮层）──
 
-        def _open_picker(self, title, items, cb):
-            """统一的选择器入口；Esc 取消 = cb(None)，不会误改任何设置"""
+        def _open_picker(self, title, items, cb, select=None, keys=None):
+            """统一的选择器入口；Esc 取消 = cb(None)，不会误改任何设置
+
+            select: 打开时预选第几条；keys: 面板内专属按键 → 回调。
+            """
             pal = self.query_one(CommandPalette)
             if pal.is_open():
                 pal.close(None)
-            pal.open(items, cb, title=title, placeholder="输入关键字过滤…")
+            pal.open(items, cb, title=title, placeholder="输入关键字过滤…",
+                     select=select, keys=keys)
+
+        def _model_detail(self, m):
+            """高亮项的规格行：只写配置里真有的字段，没有价格就别编"""
+            from .model_registry import format_context_k
+            bits = []
+            try:
+                bits.append("上下文 " + format_context_k(int(m.get("max_input") or 0)))
+            except Exception:
+                pass
+            bits.append(str(m.get("protocol") or "openai_chat"))
+            caps = "".join(label for key, label in
+                           (("image_input", "图"), ("video_input", "视"), ("audio_input", "音"))
+                           if m.get(key))
+            if caps:
+                bits.append(caps)
+            if m.get("thinking"):
+                levels = [lv for lv in (m.get("thinking_levels") or []) if lv]
+                bits.append("思考 " + ("/".join(levels) if levels else "开"))
+            if not m.get("api_key"):
+                bits.append("无密钥")
+            return "  " + " · ".join(bits)
 
         def _open_model_picker(self):
+            from .model_registry import recent_order
             models, current = self._model_registry()
+            models = recent_order(models)
             items = []
-            for m in models:
+            current_index = 0
+            for idx, m in enumerate(models):
+                if m.get("name") == current:
+                    current_index = idx
                 mark = "● " if m.get("name") == current else "  "
                 items.append((f"{mark}{m.get('name')}",
                               f"{m.get('model')} @ {m.get('base_url')}  {self._caps_text(m)}",
-                              "model", m.get("name")))
+                              "model", m.get("name"), self._model_detail(m)))
             items.append(("＋ 添加模型…", "填写参数 → 测试连接 → 确认 → 保存", "model_add", ""))
-            if models:
-                items.append(("◇ 测试当前模型", "对当前模型重测连通性", "model_test", ""))
-                items.append(("－ 删除模型…", "选择要删除的模型", "model_rm", ""))
 
             def _cb(pick):
                 if not pick:
@@ -2853,12 +2943,14 @@ if TEXTUAL_AVAILABLE:
                     self._switch_model(str(payload))
                 elif kind == "model_add":
                     self.action_model_add()
-                elif kind == "model_test":
-                    self._test_model("")
-                elif kind == "model_rm":
-                    self._open_model_remove_picker()
 
-            self._open_picker("  模型  │  ↑↓ 选择  回车执行  Esc 取消", items, _cb)
+            self._open_picker(
+                "  模型  │  回车切换  Ctrl+T 测试  Ctrl+X 删除  Esc 取消",
+                items, _cb, select=current_index,
+                keys={
+                    "ctrl+t": lambda _cur: self._test_model(""),
+                    "ctrl+x": lambda _cur: self._open_model_remove_picker(),
+                })
 
         def _open_model_remove_picker(self):
             models, _ = self._model_registry()
@@ -2959,9 +3051,7 @@ if TEXTUAL_AVAILABLE:
             cur = entry.get("thinking_default") or (levels[0] if levels else "")
             arg = (args or "").strip().lower()
             if arg:
-                if levels and arg not in levels:
-                    self._error(f"该模型只声明了挡位: {', '.join(levels)}")
-                    return
+                # 自定义标签直接生效：没登记过就按 effort:<arg> 落一条
                 self._set_thinking_level(current, arg)
                 return
             if not levels:
@@ -3017,21 +3107,54 @@ if TEXTUAL_AVAILABLE:
             return " 思考:开"
 
         def _set_thinking_level(self, name, level):
-            """写回注册表并把新挡位同步到当前连接"""
+            """写回注册表并把新挡位同步到当前连接。
+
+            level 三种写法：
+                ``high``      → 用已登记的映射
+                ``死磕=max``   → 现场登记自定义标签（等号右边是要下发的档位名）
+                ``死磕``       → 未登记，拒绝。不能瞎发 ``effort:死磕``，服务端必 400。
+            """
             try:
-                from .model_registry import add_model
+                from .model_registry import add_model, derive_thinking_map
+                label, _, raw = str(level or "").partition("=")
+                label, raw = label.strip(), raw.strip().lower()
+                if not label:
+                    self._error("挡位不能为空")
+                    return
                 models, _ = self._model_registry()
                 entry = next((m for m in models if m.get("name") == name), None)
                 if entry is None:
                     self._error(f"未找到模型 {name}")
                     return
                 entry = dict(entry)
-                entry["thinking_default"] = level
+                tmap = derive_thinking_map(entry.get("thinking_levels") or [],
+                                           entry.get("thinking_map") or {})
+                if raw:
+                    tmap[label] = "off" if raw in ("off", "关") else f"effort:{raw}"
+                elif label == "off":
+                    tmap["off"] = "off"        # 保留字，不需要登记映射
+                spec = tmap.get(label) or ""
+                if not spec:
+                    self._error(f"挡位 {label} 没登记下发档位；用 /think {label}=high 这样指定")
+                    return
+                entry["thinking_default"] = label
+                # 自定义标签也要能切
+                lv = list(dict.fromkeys(list(entry.get("thinking_levels") or []) + [label]))
+                entry["thinking_levels"] = lv
+                entry["thinking_map"] = {k: tmap.get(k, "") for k in lv}
                 add_model(entry)
                 eng = getattr(self.cli, "current_engine", None)
                 if eng is not None and getattr(eng, "name", None) == name:
-                    eng.thinking_level = level
-                self._ok(f"{name} 的思考挡位 → {level}")
+                    eng.thinking_level = label
+                    eng.thinking_levels = lv
+                    eng.thinking_map = entry["thinking_map"]
+                if spec.startswith("effort:"):
+                    tail = f"（下发 {spec.split(':', 1)[1]}）"
+                elif spec == "off":
+                    tail = "（不下发，用服务端默认）"
+                else:
+                    tail = ""
+                self._ok(f"{name} 的思考挡位 → {label}{tail}")
             except Exception as e:
                 self._error(f"设置失败: {e}")
 
@@ -3278,28 +3401,33 @@ if TEXTUAL_AVAILABLE:
 
         # ── 模型管理（主流 harness 流程：添加 → 填参数 → 测连 → 确认）──
 
+        # 三种线缆格式；OpenAI 格式的两种端点形态由 base_url 自动判定
+        WIZ_PROTOCOLS = (
+            ("openai", "OpenAI 格式", "chat/completions；地址以 /responses 结尾则走 responses"),
+            ("anthropic", "Anthropic 格式", "/v1/messages，x-api-key 鉴权"),
+            ("google", "Google 格式", "generateContent，key 走 query"),
+        )
+
+        # 向导步骤：协议 → 地址 → 密钥 → 模型名 → 显示名 → 高级项（[思考挡位] → 测连）
         WIZ_FIELDS = (
-            ("name", "① 名称", None),
-            ("base_url", "② base_url", None),
-            ("api_key", "③ api_key", ""),
-            ("model", "④ model", None),
-            ("max_input", "⑤ 上下文（K）", "128"),
-            ("max_output", "⑥ 最大输出 token", "4096"),
+            ("base_url", "接口地址", None),
+            ("api_key", "API 密钥", ""),
+            ("model", "上游模型名", None),
+            ("name", "本机显示名", None),
         )
+        WIZ_TOTAL_STEPS = 6   # 协议 + 4 个字段 + 1 次高级项
 
-        # 能力开关（图片/视频/音频）在向导里用编号勾选，不再逐个问 y/n
-        WIZ_CAPS = (
-            ("image_input", "图片输入"),
-            ("video_input", "视频输入"),
-            ("audio_input", "音频输入"),
-        )
-        WIZ_TOTAL_STEPS = 7   # 6 个参数 + 1 次能力勾选（思考挡位算能力内部）
-
-        # 思考挡位候选（与 model_registry.THINKING_LEVEL_CANDIDATES 一致）
-        THINKING_CANDIDATES = ("minimal", "low", "medium", "high")
+        # 思考挡位候选：全集来自注册表，各模型只支持其中一部分，向导里会标注
+        @property
+        def THINKING_CANDIDATES(self):
+            try:
+                from .model_registry import THINKING_LEVEL_CANDIDATES
+                return THINKING_LEVEL_CANDIDATES
+            except Exception:
+                return ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
         def _model_cmd(self, args):
-            """/model —— 无参列清单；add 走进四步添加；rm/test 子命令；其余当切换"""
+            """/model —— 无参开选择器；add 走六步向导；rm/test 子命令；其余当切换"""
             a = (args or "").strip()
             if not a:
                 # 敲 /model 直接进选择器；/model list 看纯文本清单
@@ -3344,14 +3472,14 @@ if TEXTUAL_AVAILABLE:
         def _show_models(self):
             models, current = self._model_registry()
             if not models:
-                self._system("  还没有配置模型。用 /model add 添加（填 OpenAI 兼容参数 → 测连 → 确认）")
+                self._system("  还没有配置模型。用 /model add 添加（选格式 → 填地址与模型名 → 测连 → 确认）")
                 return
             rows = []
             for m in models:
                 mark = "● " if m.get("name") == current else "  "
                 desc = (f"{m.get('model')} @ {m.get('base_url') or '无 base_url'}  "
                         f"上下文 {format_context_k(m.get('max_input'))}/出 {m.get('max_output')} "
-                        f"{self._caps_text(m)}")
+                        f"{m.get('protocol') or 'openai_chat'}  {self._caps_text(m)}")
                 rows.append((mark + str(m.get("name")), desc))
             self._add_renderable(self._card("已配置模型", rows))
 
@@ -3391,25 +3519,29 @@ if TEXTUAL_AVAILABLE:
             except Exception as e:
                 self.call_after_refresh(self._error, f"测试失败: {e}")
 
-        # ── 四步添加向导（逐项提问，回车提交）──
+        # ── 添加向导：协议 → 地址 → 密钥 → 模型名 → 显示名 → 高级项（逐项提问，回车提交）──
 
         def action_model_add(self):
             if getattr(self, "_wiz", None):
                 self._system("已在添加流程中：继续输入，或输入 cancel 取消")
                 return
-            self._wiz = {"i": 0, "data": {}}
+            self._wiz = {"i": "protocol", "data": {}}
             self._exit_home()
             self._wiz_card = None
             self._wiz_prompt()
 
         # 每一步的补充说明（卡片第二行）
         _WIZ_HINTS = {
-            "name": "本机显示名，切换模型时用它",
-            "base_url": "OpenAI 兼容根地址，本地 Ollama 填 http://localhost:11434/v1",
+            "base_url": "服务根地址，不带结尾斜杠；本地 Ollama 填 http://localhost:11434/v1",
             "api_key": "本地服务可留空，直接回车跳过",
-            "model": "上游真实模型名，如 gpt-4o / deepseek-chat",
-            "max_input": "单位 K，回车用默认 128（即 128K）",
-            "max_output": "单位 token，回车用默认 4096",
+            "model": "上游真实模型名，如 gpt-4o / claude-sonnet-4 / gemini-3",
+            "name": "本机显示名，回车沿用模型名",
+        }
+        # 高级项全默认：一路回车不改变任何能力
+        _WIZ_ADV_DEFAULT = {
+            "max_input": 131072, "max_output": 4096,
+            "image_input": False, "video_input": False, "audio_input": False,
+            "thinking": False,
         }
 
         def _wiz_panel(self):
@@ -3417,28 +3549,33 @@ if TEXTUAL_AVAILABLE:
             from rich.panel import Panel
             from rich.text import Text
 
-            i = self._wiz.get("i", 0)
+            i = self._wiz.get("i", "protocol")
             total = self.WIZ_TOTAL_STEPS
             data = self._wiz.get("data", {})
 
+            # 步骤序号：协议=1，四个字段=2..5，高级项/挡位/测连=6
+            if i == "protocol":
+                step = 1
+            elif isinstance(i, int):
+                step = 2 + i
+            else:
+                step = total
+
             body = Text()
-            if isinstance(i, int):
-                dots = "●" * i + "○" * max(0, total - i)
-                body.append(f" 第 {i + 1} 步，共 {total} 步  ", style=_Theme.TEXT)
-                body.append(dots + "\n\n", style=_Theme.ACCENT)
-            else:  # caps / levels / testing / confirm
-                body.append(f" 共 {total} 步  参数已填完\n\n", style=_Theme.TEXT)
+            body.append(f" 第 {step} 步，共 {total} 步  ", style=_Theme.TEXT)
+            body.append("●" * step + "○" * max(0, total - step) + "\n\n", style=_Theme.ACCENT)
 
             # 已填字段摘要（键对齐）
-            labels = {"name": "名称", "base_url": "地址", "api_key": "密钥",
-                      "model": "模型", "max_input": "最大输入", "max_output": "最大输出"}
+            labels = {"protocol": "协议", "base_url": "地址", "api_key": "密钥",
+                      "model": "模型", "name": "名称"}
             filled = [(labels.get(k, k), v) for k, v in data.items()
                       if k in labels]
             if filled:
                 width = max(len(k) for k, _ in filled)
+                proto_names = {key: name for key, name, _ in self.WIZ_PROTOCOLS}
                 for k, v in filled:
-                    if k == "最大输入" and isinstance(v, int):
-                        shown = format_context_k(v)
+                    if k == "协议":
+                        shown = proto_names.get(v, v)
                     elif k == "密钥" and v:
                         shown = "已填写"
                     else:
@@ -3447,35 +3584,49 @@ if TEXTUAL_AVAILABLE:
                     body.append(str(shown) + "\n", style=_Theme.TEXT)
                 body.append("\n")
 
-            if isinstance(i, int) and i < len(self.WIZ_FIELDS):
+            if i == "protocol":
+                body.append(" 上游是哪种线缆格式？（输入编号，回车默认 1）\n\n",
+                            style=f"bold {_Theme.ACCENT}")
+                for n, (_key, name, desc) in enumerate(self.WIZ_PROTOCOLS, 1):
+                    body.append(f"  {n}. {name}\n", style=_Theme.BORDER)
+                    body.append(f"     {desc}\n", style=_Theme.TEXT_MUTED)
+                body.append("\n 输入 cancel 取消", style=_Theme.BORDER)
+            elif isinstance(i, int) and i < len(self.WIZ_FIELDS):
                 key, label, _default = self.WIZ_FIELDS[i]
                 body.append(" " + label + "\n", style=f"bold {_Theme.ACCENT}")
                 body.append(" " + self._WIZ_HINTS.get(key, "") + "\n", style=_Theme.BORDER)
                 body.append("\n 回车确认 · 输入 cancel 取消", style=_Theme.BORDER)
-            elif i == "caps":
-                body.append(" 能力（输入编号勾选，可多选，如 1,2；回车进入下一步）\n\n",
-                            style=f"bold {_Theme.ACCENT}")
-                for n, (key, label) in enumerate(self.WIZ_CAPS, 1):
-                    on = bool(data.get(key))
-                    mark = "●" if on else "○"
-                    body.append(f"  {n}. {label:<8}", style=_Theme.BORDER)
-                    body.append(f"{mark} {'开' if on else '关'}\n",
-                                style=_Theme.SUCCESS if on else _Theme.TEXT_MUTED)
-                think = bool(data.get("thinking"))
-                body.append(f"  4. {'思考':<8}", style=_Theme.BORDER)
-                body.append(f"{'● 开' if think else '○ 关'}\n",
-                            style=_Theme.SUCCESS if think else _Theme.TEXT_MUTED)
+            elif i == "advanced":
+                d = self._WIZ_ADV_DEFAULT
+                body.append(" 高级项（直接回车全部用默认值）\n\n", style=f"bold {_Theme.ACCENT}")
+                body.append(f"  上下文      {format_context_k(d['max_input'])}\n", style=_Theme.TEXT)
+                body.append(f"  最大输出    {d['max_output']} token\n", style=_Theme.TEXT)
+                body.append("  多模态      关（图/视/音都不开）\n", style=_Theme.TEXT)
+                body.append("  思考        关\n\n", style=_Theme.TEXT)
+                body.append(" 要改就输入，空格分隔：上下文K  最大输出  能力\n", style=_Theme.BORDER)
+                body.append(" 例：128 4096 图思\n", style=_Theme.TEXT_MUTED)
+                body.append(" 例：256 8192 图视音", style=_Theme.TEXT_MUTED)
             elif i == "levels":
-                body.append(" 思考挡位（勾选这个模型支持的，第一个作为默认）\n\n",
+                body.append(" 思考挡位（第一个作为默认；回车用 low/medium/high）\n\n",
                             style=f"bold {_Theme.ACCENT}")
                 chosen = set(data.get("thinking_levels") or [])
+                try:
+                    from .model_registry import THINKING_LEVEL_NOTES as _notes
+                except Exception:
+                    _notes = {}
                 for n, lv in enumerate(self.THINKING_CANDIDATES, 1):
                     mark = "●" if lv in chosen else "○"
-                    body.append(f"  {n}. {lv:<8}", style=_Theme.BORDER)
-                    body.append(f"{mark}\n",
-                                style=_Theme.SUCCESS if lv in chosen else _Theme.TEXT_MUTED)
-                body.append("\n 输入编号（如 2,3）或挡位名（low,high）；回车用全部候选",
+                    body.append(f"  {n}. {lv:<9}", style=_Theme.BORDER)
+                    body.append(mark, style=_Theme.SUCCESS if lv in chosen else _Theme.TEXT_MUTED)
+                    note = _notes.get(lv)
+                    if note:
+                        body.append(f"  {note}", style=_Theme.TEXT_MUTED)
+                    body.append("\n")
+                body.append("\n 输入编号（如 3,4,5）或挡位名（low,high）；回车用 low/medium/high\n",
                             style=_Theme.BORDER)
+                body.append(" 自定义标签：省=low 死磕=max（等号右边是要下发的档位名）\n",
+                            style=_Theme.TEXT_MUTED)
+                body.append(" 不下发思考字段：off", style=_Theme.TEXT_MUTED)
             elif i == "testing":
                 body.append(" 正在测试连接…\n", style=_Theme.ACCENT)
             elif i == "confirm":
@@ -3511,14 +3662,20 @@ if TEXTUAL_AVAILABLE:
             if i == "confirm":
                 self._wiz_confirm(val)
                 return
-            if i == "caps":
-                self._wiz_caps(val)
+            if i == "protocol":
+                self._wiz_protocol(val)
+                return
+            if i == "advanced":
+                self._wiz_advanced(val)
                 return
             if i == "levels":
                 self._wiz_levels(val)
                 return
 
             key, label, default = self.WIZ_FIELDS[i]
+            if not val and key == "name":
+                # 显示名默认沿用上游模型名，少打一次字
+                val = str(wiz["data"].get("model") or "")
             if not val and default is not None:
                 val = default
             if key == "base_url":
@@ -3532,93 +3689,163 @@ if TEXTUAL_AVAILABLE:
             elif key in ("name", "model") and not val:
                 self._error("该项不能为空，请重新输入")
                 return
-            elif key == "max_input":
-                tokens = parse_context_k(val)  # 空值按 128K 兜底
-                if tokens is None:
-                    self._error("上下文需填数字，单位 K（如 128 表示 128K），请重新输入")
-                    return
-                val = tokens
-            elif key == "max_output":
-                if not val.isdigit():
-                    self._error("最大输出需填整数（token），请重新输入")
-                    return
-                val = int(val)
 
             wiz["data"][key] = val
             wiz["i"] = i + 1
             if wiz["i"] >= len(self.WIZ_FIELDS):
-                wiz["i"] = "caps"          # 参数填完 → 勾能力 → 思考挡位 → 测连
-                self._wiz_prompt()
-            else:
-                self._wiz_prompt()
+                wiz["i"] = "advanced"      # 字段填完 → 高级项 → [挡位] → 测连
+            self._wiz_prompt()
 
-        def _wiz_caps(self, val):
-            """第 7 步：按编号切换能力开关（1 图片 / 2 视频 / 3 音频 / 4 思考）"""
+        def _wiz_protocol(self, val):
+            """第 1 步：上游线缆格式。1 OpenAI / 2 Anthropic / 3 Google，回车默认 1"""
             data = self._wiz["data"]
+            t = (val or "").strip().lower()
+            key = "openai"
+            if t:
+                by_num = {str(n): k for n, (k, _name, _d) in enumerate(self.WIZ_PROTOCOLS, 1)}
+                if t in by_num:
+                    key = by_num[t]
+                else:
+                    hit = next((k for k, name, _d in self.WIZ_PROTOCOLS
+                                if t in (k, name.lower(), name.replace("格式", "").strip().lower())), None)
+                    if hit is None:
+                        self._error("输入 1 / 2 / 3 选择格式，或 cancel 取消")
+                        return
+                    key = hit
+            data["protocol"] = key
+            self._wiz["i"] = 0
+            self._wiz_prompt()
+
+        def _wiz_advanced(self, val):
+            """第 6 步：高级项。回车全默认；否则按空格分隔覆盖（上下文K 最大输出 能力）"""
+            data = self._wiz["data"]
+            data.update(self._WIZ_ADV_DEFAULT)
             text = (val or "").strip().replace("，", ",")
-            if text:
-                keys = [k for k, _ in self.WIZ_CAPS] + ["thinking"]
-                for token in text.replace(" ", ",").split(","):
-                    token = token.strip()
-                    if not token:
-                        continue
-                    if token.isdigit():
-                        idx = int(token) - 1
-                        if 0 <= idx < len(keys):
-                            data[keys[idx]] = not bool(data.get(keys[idx]))
-                    elif token in ("图片", "image"):
-                        data["image_input"] = not data.get("image_input")
-                    elif token in ("视频", "video"):
-                        data["video_input"] = not data.get("video_input")
-                    elif token in ("音频", "audio"):
-                        data["audio_input"] = not data.get("audio_input")
-                    elif token in ("思考", "thinking"):
-                        data["thinking"] = not data.get("thinking")
-                self._wiz_prompt()
+            nums, caps, bad = [], [], ""
+            for token in text.replace(",", " ").split():
+                if token.isdigit():
+                    nums.append(int(token))
+                elif token in ("图", "图片", "视", "视频", "音", "音频", "思", "思考"):
+                    caps.append(token)
+                elif token and all(ch in "图视音思" for ch in token):
+                    caps.extend(token)      # 连着写的「图思」按单字拆开
+                else:
+                    bad = token
+            if bad:
+                self._error(f"看不懂这一段: {bad}（只要数字或 图/视/音/思）")
                 return
-            # 回车：进下一步
+            if len(nums) > 2:
+                self._error("最多两个数字：上下文K、最大输出")
+                return
+            if nums:
+                tokens = parse_context_k(str(nums[0]))
+                if tokens is None:
+                    self._error("上下文需填数字，单位 K（如 128）")
+                    return
+                data["max_input"] = tokens
+            if len(nums) > 1:
+                data["max_output"] = nums[1]
+            for c in caps:
+                if c in ("图", "图片"):
+                    data["image_input"] = True
+                elif c in ("视", "视频"):
+                    data["video_input"] = True
+                elif c in ("音", "音频"):
+                    data["audio_input"] = True
+                elif c in ("思", "思考"):
+                    data["thinking"] = True
             if data.get("thinking"):
                 self._wiz["i"] = "levels"
                 self._wiz_prompt()
                 return
             data["thinking_levels"] = []
             data["thinking_default"] = ""
+            data["thinking_map"] = {}
             self._wiz["i"] = "testing"
             self._wiz_prompt()
             self.run_worker(self._wiz_test(), exclusive=True)
 
         def _wiz_levels(self, val):
-            """第 8 步：勾选思考挡位（编号或名字；回车 = 全部候选，默认取第一个）"""
+            """第 8 步：录思考挡位。
+
+            回车           → 默认 low/medium/high（普遍被接受，不容易 400）
+            数字           → 按候选表取（1 none / 2 minimal / 3 low / 4 medium
+                             / 5 high / 6 xhigh / 7 max / 8 ultra）
+            low high       → 档位名直接当标签
+            省=low 死磕=max  → 自定义标签，等号右边是要下发的档位名
+            off / 关       → 不下发思考字段，用服务端默认
+            """
             data = self._wiz["data"]
             text = (val or "").strip().replace("，", ",")
+            cands = list(self.THINKING_CANDIDATES)
+            try:
+                from .model_registry import _looks_like_level
+            except Exception:
+                def _looks_like_level(x):
+                    return str(x).isascii() and str(x).isalpha()
+            levels, tmap = [], {}
             if not text:
-                levels = list(self.THINKING_CANDIDATES)
+                try:
+                    from .model_registry import DEFAULT_THINKING_LEVELS
+                    levels = list(DEFAULT_THINKING_LEVELS)
+                except Exception:
+                    levels = ["low", "medium", "high"]
             else:
-                levels = []
                 for token in text.replace(" ", ",").split(","):
                     token = token.strip()
                     if not token:
                         continue
                     if token.isdigit():
                         idx = int(token) - 1
-                        if 0 <= idx < len(self.THINKING_CANDIDATES):
-                            levels.append(self.THINKING_CANDIDATES[idx])
-                    else:
-                        levels.append(token.lower())
-            # 去重保序
+                        if not (0 <= idx < len(cands)):
+                            self._error(f"挡位编号越界：{token}（可选 1-{len(cands)}）")
+                            return
+                        label = cands[idx]
+                        levels.append(label)
+                        tmap[label] = f"effort:{label}"
+                        continue
+                    if "=" in token:
+                        label, _, spec = token.partition("=")
+                        label, spec = label.strip(), spec.strip().lower()
+                        if not label or not spec:
+                            self._error(f"自定义挡位要写成 标签=档位：{token}")
+                            return
+                        levels.append(label)
+                        tmap[label] = "off" if spec in ("off", "关") else f"effort:{spec}"
+                        continue
+                    low = token.lower()
+                    if not _looks_like_level(low) and low not in ("off", "关"):
+                        self._error(f"自定义标签要写成 标签=档位，比如 {token}=high")
+                        return
+                    levels.append(low)
+                    tmap[low] = "off" if low in ("off", "关") else f"effort:{low}"
             seen, uniq = set(), []
             for lv in levels:
                 if lv not in seen:
                     seen.add(lv)
                     uniq.append(lv)
+            if not uniq:
+                self._error("至少要给一个挡位")
+                return
             data["thinking_levels"] = uniq
-            data["thinking_default"] = uniq[0] if uniq else ""
+            data["thinking_map"] = {k: tmap.get(k, f"effort:{k}") for k in uniq}
+            data["thinking_default"] = uniq[0]
             self._wiz["i"] = "testing"
             self._wiz_prompt()
             self.run_worker(self._wiz_test(), exclusive=True)
 
+        def _wiz_resolved(self, data):
+            """把向导里选的「OpenAI 格式」解析成真实协议键，测连与保存共用同一判定"""
+            entry = dict(data)
+            proto = entry.get("protocol") or "openai_chat"
+            if proto == "openai":
+                base = str(entry.get("base_url") or "").rstrip("/")
+                proto = "openai_responses" if base.endswith("/responses") else "openai_chat"
+            entry["protocol"] = proto
+            return entry
+
         async def _wiz_test(self):
-            data = self._wiz.get("data", {})
+            data = self._wiz_resolved(self._wiz.get("data", {}))
             try:
                 loop = asyncio.get_running_loop()
                 from .model_registry import test_model_connection
@@ -3646,7 +3873,7 @@ if TEXTUAL_AVAILABLE:
             wiz = self._wiz
             v = (val or "").strip().lower()
             if v in ("r", "retry", "重填"):
-                self._wiz = {"i": 0, "data": {}}
+                self._wiz = {"i": "protocol", "data": {}}
                 self._wiz_card = None
                 self._system("重新填写参数")
                 self._wiz_prompt()
@@ -3668,7 +3895,7 @@ if TEXTUAL_AVAILABLE:
                 self._error("请输入 y（保存）/ n（放弃）/ r（重填）/ e（未连通也保存）")
                 return
 
-            data = dict(wiz.get("data") or {})
+            data = self._wiz_resolved(wiz.get("data") or {})
             self._wiz = None
             self._wiz_card = None
             eng = getattr(self.cli, "current_engine", None)
@@ -4177,6 +4404,7 @@ if TEXTUAL_AVAILABLE:
                         self._stream_widget = None
                         self._stream_buf = ""
                         self._think_widget = None
+                        self._stream_discarded = False
                         eng.stream_callback = self._tui_stream_delta
                 except Exception:
                     pass
@@ -4188,6 +4416,10 @@ if TEXTUAL_AVAILABLE:
                     )
                 finally:
                     # PLAN 模式下把最后一条 assistant 回复同步为当前计划（否则 /build 无计划可执行）
+                    try:
+                        self.call_after_refresh(self._emit_speed_note)
+                    except Exception:
+                        pass
                     try:
                         self.cli._sync_current_plan()
                     except Exception:
@@ -4223,6 +4455,7 @@ if TEXTUAL_AVAILABLE:
                     self._stream_discard()
                     return
                 # 标记：这一轮正文已经流式上屏了，收尾时不要再整段重发一遍
+                self._stream_discarded = False
                 try:
                     self.cli._stream_echoed = True
                 except Exception:
@@ -4259,8 +4492,35 @@ if TEXTUAL_AVAILABLE:
             w = getattr(self, "_stream_widget", None)
             self._stream_widget = None
             self._stream_buf = ""
+            self._stream_discarded = True
             if w is not None:
                 self._safe_unmount(w, "rm-stream")
+
+        def _emit_speed_note(self):
+            """一轮对话结束后留一行速度小结。
+
+            只在真的流过正文时输出：最后一轮若是工具调用，正文已被作废，
+            报这一轮的速度没有意义。token 数带 ≈ 表示按字符估算。
+            """
+            if getattr(self, "_stream_discarded", False):
+                return
+            try:
+                eng = getattr(self.cli, "current_engine", None)
+                snap = eng.speed_snapshot() if eng is not None else None
+            except Exception:
+                return
+            if not snap or snap.get("tokens", 0) < 8:
+                return
+            mark = "" if snap.get("exact") else "≈"
+            parts = [f"用时 {snap['elapsed']:.1f}s"]
+            if snap.get("ttft") is not None:
+                parts.append(f"首字 {snap['ttft']:.2f}s")
+            parts.append(f"输出 {mark}{snap['tokens']} tok")
+            if snap.get("tps_avg"):
+                parts.append(f"{mark}{snap['tps_avg']:.0f} tok/s")
+            if snap.get("think_chars"):
+                parts.append(f"含思考 {snap['think_chars']} 字")
+            self._add("  " + " · ".join(parts), "msg-dim")
 
         def _tui_push_thinking(self, text):
             """整段思考（非流式模型 / 正文里剥出的  thinking…</think>）→ 灌进思考块"""
