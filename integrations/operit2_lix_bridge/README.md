@@ -150,25 +150,68 @@ python -m pytest tests/test_bridge_server.py -q
 
 ## 七、发布到 Operit 市场
 
-成品只有 `dist/lix_bridge.js` 一个文件。市场提交走 `OperitScriptMarket` 仓库的 issue 模板，在正文里带一段元数据块（`<!-- operit-market-json: {...} -->`），关键字段：
+成品只有 `dist/lix_bridge.js` 一个文件。分发有三条路，从轻到重：
 
-| 字段 | 值 |
-|------|-----|
-| `type` | `"script"` |
-| `name` | `"lix_bridge"` |
-| `version` | 插件版本，如 `"1.0.0"` |
-| `downloadUrl` | 指向 `dist/lix_bridge.js` 的直链（本仓库 Release 资产或 raw 链接） |
-| `sha256` | 该文件 SHA-256（市场会比对，改文件必须同步改） |
-| `apiVersion` | `"2.0.1"` |
-| `category` | `"Development"` |
+| 路线 | 做法 | 适用 |
+|------|------|------|
+| 直接传文件 | 把 `lix_bridge.js` 通过聊天/网盘发给对方，对方在 Operit2 里 `package import` | 自用、小圈子 |
+| GitHub Release 资产 | 从本仓库 Release 下载 `lix_bridge-1.0.0.js` 再导入 | 有公开下载页但不进市场 |
+| **Operit 市场（v2）** | 见下，应用内「创作者中心」或 CLI `operit2 market publish` | 公开分发、可被搜索/安装/统计 |
 
-计算校验值：
+### 市场 v2 的规则（现行）
+
+旧 `OperitScriptMarket` 仓库的 issue 提交路线（`<!-- operit-market-json: {...} -->`）已废弃：市场 manifest 里 `script_legacy_issue_v1` / `package_legacy_issue_v1` 均标记 `publishable: false`，不要再按旧模板提 issue。
+
+现行入口是市场 v2（`https://api.operit.app/market/v2`，静态 `https://static.operit.app/market/v2`）：
+
+- `formatVer` 取 `script_v2`（脚本包）；`assetKind` 取 `github_release_asset`
+- `minAppVer` = `2.0.0`，`maxAppVer` = `2.99.99`
+- 状态：`pending`（不公开）→ `approved`（公开）/ `changes_requested` / `rejected` / `withdrawn`
+- 唯一性：`displayName`（归一化后跨 script/package 不可重名）、`runtimePackageId` 不可重复
+- 本插件对应取值：`projectId` = `lix-bridge`、`runtimePackageId` = `lix_bridge`、`apiVersion` = `2.0.1`、`categoryId` = `dev_code`（开发工具，备选 `integration_api`）
+
+### 方式 A：应用内发布（推荐，零命令行）
+
+1. 手机先登录 GitHub（市场 → 设置/账号，OAuth 回调 `https://api.operit.app/oauth/github/complete`）
+2. 把 `dist/lix_bridge.js` 在手机上 `package import` 安装，使其成为本地 Artifact
+3. 市场 → 创作者中心 →「发布插件或脚本包」→ 选中刚安装的 `lix_bridge`
+4. 填：显示名称（如「Lix CLI 桥接」）、简介、详情、分类（开发工具）、版本（默认 `1.0.0`）、是否「允许所有人发布新版本」（建议关）
+5. 资产来源二选一：
+   - **直接发布本地插件**：自动在你的 GitHub 账号下建 `OperitForge` 仓库并打 Release（tag `script-lix-bridge-v1.0.0`，资产 `lix_bridge-v1.0.0.js`），文件会经 `protectArtifactFile` 处理（可选「压缩并混淆插件脚本」），**处理后字节会变，市场记录的 sha256 以处理后的为准**
+   - **引用 GitHub Release 资产**：选自己仓库的 Release 与资产，市场下载后与本地文件 **SHA-256 必须完全一致**（否则报「所选 GitHub Release 资产与本地插件文件不一致」）
+6. 提交 → 审核 → `approved` 后公开可见
+
+### 方式 B：命令行发布
+
+需要先 `operit2` 登录（`require_login`）。`@file` 表示从文件读内容，`-` 表示留空：
+
+```bash
+operit2 market publish artifact script \
+  "Lix CLI 桥接" \
+  "把手机 Operit2 连到电脑上的 Lix CLI，发消息/传文件，流式回传回答与工具调用" \
+  @detail.md \
+  dev_code true 1.0.0 script_v2 - \
+  lix-bridge lix_bridge github_release_asset \
+  "https://github.com/shuiyu67/lix-cli/releases/download/v9.3.0/lix_bridge-1.0.0.js" \
+  shuiyu67 lix-cli v9.3.0 lix_bridge-1.0.0.js \
+  <sha256> 2.0.1
+```
+
+参数顺序：`<type> <title> <desc> <detail> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion]`。
+
+算校验值（务必对**最终要上传的那个文件**算）：
 
 ```bash
 sha256sum integrations/operit2_lix_bridge/dist/lix_bridge.js
 ```
 
-更新时改 `version`、重新算 `sha256`、提新 issue。
+发新版本用 `operit2 market publish version artifact <entryId> ...`，改标题/简介/分类用 `operit2 market publish update-entry <entryId> ...`。
+
+### 注意
+
+- `*.js` 在 `.gitattributes` 里已固定 `eol=lf`：市场按 SHA-256 校验资产，CRLF 会让校验值变化
+- 应用内「直接发布本地插件」会改写文件字节（加保护头/压缩），因此它记录的 sha256 与仓库里的 `lix_bridge.js` 不同属正常；若想用仓库 Release 资产 + 自己算的 sha256，选「引用 GitHub Release 资产」并保证本地文件与 Release 资产完全一致
+- 首次发布前 `displayName` 与 `runtimePackageId` 均需未被占用（当前市场检索 `lix` 为 0 条）
 
 ## 八、已知限制
 

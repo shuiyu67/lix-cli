@@ -3,6 +3,8 @@
 *.md    text eol=lf
 *.json  text eol=lf
 *.py    text eol=lf
+# 手机端脚本包必须保持 LF：市场按 SHA-256 校验资产，CRLF 会直接改变校验值
+*.js    text eol=lf
 
 # 二进制，不做行尾转换与合并
 *.png   binary
