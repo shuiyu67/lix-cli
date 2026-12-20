@@ -118,6 +118,24 @@ def trim_history_for_window(history, max_history):
             window = [first_user] + window
     return window
 
+def _normalize_finish_reason(reason):
+    """把各协议的结束原因归一成统一的截断标记。
+
+    OpenAI   length           —— 撞 max_tokens
+    Anthropic max_tokens      —— 同义
+    Gemini   MAX_TOKENS       —— 同义
+    Responses incomplete      —— 配合 incomplete_details.reason= max_output_tokens
+
+    返回 "length" 表示被截断，其余原样返回（"stop" / "tool_calls" 等）。
+    """
+    r = str(reason or "").strip().lower()
+    if not r:
+        return ""
+    if r in ("length", "max_tokens", "max_output_tokens"):
+        return "length"
+    return r
+
+
 def _as_thinking_map(entry, levels):
     """读 thinking_map；老条目没有就按标签派生（与注册表同一套规则）。
 
@@ -186,6 +204,11 @@ class ModelConnection:
 
         # 最近一次请求的 token 用量（供 token 感知压缩使用）
         self.last_prompt_tokens = None
+
+        # 最近一次响应的 finish_reason。
+        # "length" 表示撞上 max_tokens 上限被截断 —— 展示层据此提示用户，
+        # 不混进正文（混进正文会污染历史，模型下一轮会当成自己说过的话）。
+        self.last_finish_reason = ""
 
         # 生成速度统计（TUI 用它显示 tok/s）。流式拿不到 usage，
         # 这里按字符估算，并在拿到真实 usage 时自动校准。
@@ -272,10 +295,91 @@ class ModelConnection:
     # ── 请求基础件 ──
 
     def _get_headers(self):
+        """OpenAI 兼容路径的请求头。
+
+        走适配器构造（build_headers）后这里只作为 chat_completions 直通口
+        与 models 列表探活的轻量入口，不再是主调用路径。
+        """
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
+
+    def _chat_adapter(self):
+        """取 openai_chat 适配器。取不到就返回 None（退回内联构造）。"""
+        try:
+            from lix_core.protocols import get_adapter
+            return get_adapter("openai_chat")
+        except Exception:
+            return None
+
+    def _chat_request(self, messages, tools=None, stream=False):
+        """构造 openai_chat 的 (url, headers, body)。
+
+        统一走 protocols 适配器，避免「适配器 + 内联」两份逻辑各改一半。
+        适配器不可用时退回等价的内联构造（老实例 / 裁剪部署）。
+
+        已探测不支持 FC 的模型：tools 整个不放进请求体（两种构造路径一致）。
+        """
+        # FC 能力探测：已知不支持就别带 tools，省掉一次必然失败的请求。
+        # 必须在两条构造路径之前统一判断，否则适配器路径会漏掉这个约束。
+        if tools and not self._fc_supported():
+            tools = None
+
+        adapter = self._chat_adapter()
+        if adapter is not None:
+            url = adapter.build_url(self.base_url, self.model, stream=stream)
+            headers = adapter.build_headers(self.api_key,
+                                            getattr(self, "extra_headers", None))
+            thinking = self._chat_thinking_payload()
+            body = adapter.build_body(
+                self.model, messages, tools=tools,
+                max_tokens=(self.max_output or None), stream=stream,
+                thinking=thinking)
+            # openai_chat 适配器的 thinking 字段是「直接并进 body」语义，
+            # 这里把 reasoning_effort / enable_thinking 交给它。
+            if thinking:
+                body.update(thinking)
+            return url, headers, body
+
+        # ── 兜底：内联构造（与改造前逐键一致）──
+        url = self._get_api_url()
+        headers = self._get_headers()
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": bool(stream),
+        }
+        if self.max_output:
+            body["max_tokens"] = self.max_output
+        thinking = self._chat_thinking_payload()
+        if thinking:
+            body.update(thinking)
+        if tools:
+            from lix_core.protocols.base import openai_tools
+            pure_tools = openai_tools(tools)
+            if pure_tools:
+                body["tools"] = pure_tools
+                body["tool_choice"] = "auto"
+        return url, headers, body
+
+    def _chat_thinking_payload(self):
+        """openai_chat 的思考字段。
+
+        规则：
+          · 挡位标签能翻出档位名 → reasoning_effort
+          · 标签是 off / 翻不出     → 不带该字段
+          · 无挡位且被手动关思考   → 明确下发 enable_thinking=false
+        """
+        if not getattr(self, "thinking", False):
+            return {}
+        eff = self._thinking_spec() if hasattr(self, "_thinking_spec") else ""
+        if eff:
+            return {"reasoning_effort": eff}
+        if not bool(getattr(self, "thinking_on", True)):
+            return {"enable_thinking": False}
+        return {}
+
 
     def _get_api_url(self):
         url = self.base_url
@@ -325,47 +429,17 @@ class ModelConnection:
             if getattr(self, "protocol", "openai_chat") != "openai_chat":
                 return self._generate_by_protocol(messages, tools)
 
-            body = {
-                "model": self.model,
-                "messages": messages,
-                "stream": False,
-            }
-            if self.max_output:
-                body["max_tokens"] = self.max_output
-
-            # 思考挡位：只在模型声明支持思考时下发
-            #   · 挡位标签能翻出档位名 → OpenAI 兼容的 reasoning_effort
-            #   · 标签是 off / 翻不出        → 不带上该字段
-            #   · 无挡位且被手动关思考       → 明确下发 enable_thinking=false
-            if getattr(self, "thinking", False):
-                eff = (self._thinking_spec()
-                       if hasattr(self, "_thinking_spec") else "")
-                if eff:
-                    body["reasoning_effort"] = eff
-                elif not bool(getattr(self, "thinking_on", True)):
-                    body["enable_thinking"] = False
-
-            # Function Calling：注入工具定义（已探测不支持的模型直接跳过）
-            if tools and self._fc_supported():
-                pure_tools = []
-                for t in tools:
-                    if not isinstance(t, dict):
-                        continue
-                    if t.get("type") == "function" and isinstance(t.get("function"), dict):
-                        pure_tools.append(t)
-                    elif isinstance(t.get("function"), dict):
-                        pure_tools.append({"type": "function", "function": t["function"]})
-                if pure_tools:
-                    body["tools"] = pure_tools
-                    body["tool_choice"] = "auto"
-
-            api_url = self._get_api_url()
+            # ── openai_chat：请求构造统一走 protocols 适配器 ──
+            # 适配器负责 URL / header / body 的唯一一份实现；这里保留
+            # 内联路径独有的能力：FC 降级重试、中文友好错误、speed 统计。
+            api_url, req_headers, body = self._chat_request(messages, tools, stream=False)
 
             # ── 流式：TUI 注入 stream_callback 时优先走 SSE，失败自动降级为一次性请求 ──
             on_delta = getattr(self, "stream_callback", None)
             if on_delta is not None:
                 try:
-                    text, fc_like = self._stream_chat(api_url, body, on_delta)
+                    text, fc_like = self._stream_chat(api_url, body, on_delta,
+                                                    req_headers=req_headers)
                 except Exception:
                     text, fc_like = None, None
                 if text is not None:
@@ -383,7 +457,7 @@ class ModelConnection:
             response = requests.post(
                 url=api_url,
                 json=body,
-                headers=self._get_headers(),
+                headers=req_headers,
                 timeout=None,
             )
 
@@ -397,6 +471,11 @@ class ModelConnection:
                         self.last_prompt_tokens = None
                 if "choices" in response_data and len(response_data["choices"]) > 0:
                     message = response_data["choices"][0].get("message", {})
+
+                    # 截断信号：finish_reason=length 表示撞上 max_tokens 上限。
+                    # 记下来由展示层提示，不混进正文。
+                    self.last_finish_reason = _normalize_finish_reason(
+                        response_data["choices"][0].get("finish_reason"))
 
                     tool_calls_raw = message.get("tool_calls")
                     if tool_calls_raw:
@@ -435,7 +514,7 @@ class ModelConnection:
                     print(f"{Fore.YELLOW}FC 不支持，降级为普通模式{Style.RESET_ALL}")
                     body.pop("tools", None)
                     body.pop("tool_choice", None)
-                    retry = requests.post(url=api_url, json=body, headers=self._get_headers(), timeout=None)
+                    retry = requests.post(url=api_url, json=body, headers=req_headers, timeout=None)
                     if retry.status_code == 200:
                         self._mark_fc_unsupported()
                         rd = retry.json()
@@ -450,7 +529,7 @@ class ModelConnection:
                     print(f"{Fore.YELLOW}该接口可能不支持 FC 工具，降级为普通模式重试...{Style.RESET_ALL}")
                     body.pop("tools", None)
                     body.pop("tool_choice", None)
-                    retry = requests.post(url=api_url, json=body, headers=self._get_headers(), timeout=None)
+                    retry = requests.post(url=api_url, json=body, headers=req_headers, timeout=None)
                     if retry.status_code == 200:
                         self._mark_fc_unsupported()
                         rd = retry.json()
@@ -595,6 +674,7 @@ class ModelConnection:
 
         pieces, reasoning = [], []
         calls = []
+        finish_reason = ""
         # 思考增量：设了 thinking_delta_callback 就边收边发（TUI 实时显示），
         # 否则攒成整段在流末一次性输出（CLI 模式 / 老消费者）。
         on_think = getattr(self, "thinking_delta_callback", None)
@@ -618,6 +698,11 @@ class ModelConnection:
                         reasoning.append(ev.text)
                 elif ev.type == "tool_call" and ev.tool_call is not None:
                     calls.append(ev.tool_call)
+                elif ev.type == "usage" and ev.usage:
+                    self._speed_calibrate(ev.usage)
+                elif ev.type == "done":
+                    if ev.finish_reason:
+                        finish_reason = ev.finish_reason
                 elif ev.type == "error":
                     return adapter.describe_error(0, ev.error)
         except Exception:
@@ -627,6 +712,10 @@ class ModelConnection:
                 resp.close()
             except Exception:
                 pass
+
+        # 截断信号与 openai_chat 流式路径保持一致：归一后落到 last_finish_reason
+        if finish_reason:
+            self.last_finish_reason = _normalize_finish_reason(finish_reason)
 
         if reasoning:
             self._output_thinking("".join(reasoning))
@@ -661,6 +750,9 @@ class ModelConnection:
                 self.last_prompt_tokens = int(result.input_tokens)
             except (TypeError, ValueError):
                 pass
+        # 截断信号：各协议的截断标记不同，统一归一成 "length"
+        if result.finish_reason:
+            self.last_finish_reason = _normalize_finish_reason(result.finish_reason)
         if result.tool_calls:
             from lix_core.fc_tools import parse_fc_response
             pseudo = result.to_openai_response()
@@ -768,6 +860,9 @@ class ModelConnection:
             "marks": [],        # 滑动窗口 [时间, token] —— 用于计算瞬时速度
             "usage_tokens": None,   # 服务端给的真值（有则优先）
         }
+        # 每轮清空结束原因：上一轮若因 length 被截断而这一轮没收到 finish_reason，
+        # 残留的 "length" 会让展示层在正常回答后误报「被截断」。
+        self.last_finish_reason = ""
 
     def _estimate_tokens(self, text):
         """按字符估算 token 数。
@@ -871,7 +966,32 @@ class ModelConnection:
             "generating": (now - s["last"]) < 1.0,
         }
 
-    def _stream_chat(self, api_url, body, on_delta):
+    def truncation_notice(self):
+        """本轮是否被 max_tokens 截断；是则给一句可执行的提示。
+
+        返回 None 表示没被截断。
+
+        为什么单独提示而不是把提示混进正文：
+          · 正文会进 shared_conversation_history，模型下一轮会当成自己说过的话
+          · TUI 里正文已经在流式气泡里了，再塞一句会显得内容重复
+        所以截断信息只走展示层，用单独一行告诉用户「刚才那句没说完、怎么改」。
+        """
+        if getattr(self, "last_finish_reason", "") != "length":
+            return None
+        limit = self.max_output or 0
+        if limit:
+            return (f"回答被 max_tokens 上限（{limit}）截断，未说完。"
+                    f"可调大上限，或把问题拆小分批问。")
+        return "回答被 max_tokens 上限截断，未说完。可调大输出上限，或把问题拆小分批问。"
+
+    def consume_truncation_notice(self):
+        """取走截断提示（读一次就清掉，避免下一轮重复显示）。"""
+        notice = self.truncation_notice()
+        if notice:
+            self.last_finish_reason = ""
+        return notice
+
+    def _stream_chat(self, api_url, body, on_delta, req_headers=None):
         """SSE 流式请求。
 
         返回 (text, fc_response_like)：
@@ -879,11 +999,21 @@ class ModelConnection:
           fc_response_like—— 若有 tool_calls，返回可交给 parse_fc_response 的伪响应，
                              同时已通过 on_delta(None) 通知调用方丢弃已流出的正文
         失败（非 200 / 网络异常）返回 (None, None) 由调用方降级成非流式。
+
+        帧解析走 protocols 适配器（iter_stream），与响应解析共用同一份实现。
+        适配器不可用时直接返回 None —— 降级成一次性请求，而不是在本地再抄一份
+        帧解析逻辑（两份解析迟早会漂移）。
         """
         body = dict(body)
         body["stream"] = True
+        headers = req_headers if req_headers is not None else self._get_headers()
+
+        adapter = self._chat_adapter()
+        if adapter is None:
+            return None, None
+
         try:
-            resp = requests.post(api_url, json=body, headers=self._get_headers(),
+            resp = requests.post(api_url, json=body, headers=headers,
                                  stream=True, timeout=None)
         except Exception:
             return None, None
@@ -891,64 +1021,37 @@ class ModelConnection:
             return None, None
 
         pieces, reasoning = [], []
-        tc_acc = {}
+        calls = []
+        finish_reason = ""
         # 思考增量回调：TUI 注入时边收边贴，否则攒成整段在流末输出
         on_think = getattr(self, "thinking_delta_callback", None)
         try:
             # chunk_size=1 是关键：默认 512 字节缓冲会把 SSE 帧攒成一批，
             # 回调虽然次数正确但全都挤在流末同一时刻，看起来就是「一次性出现」。
-            for raw in resp.iter_lines(chunk_size=1):
-                if not raw:
-                    continue
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload in ("[DONE]", ""):
-                    if payload == "[DONE]":
-                        break
-                    continue
-                try:
-                    obj = json.loads(payload)
-                except Exception:
-                    continue
-                # 有些端点（DeepSeek 等）会在结尾 chunk 带 usage，
-                # 这时 even 没有 choices 也要先读它，用于校准估算比率
-                u = obj.get("usage")
-                if isinstance(u, dict):
-                    self._speed_calibrate(u.get("completion_tokens"))
-                choices = obj.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                piece = delta.get("content")
-                if piece:
-                    pieces.append(piece)
-                    self._speed_add(piece)
+            for ev in adapter.iter_stream(resp.iter_lines(chunk_size=1)):
+                if ev.type == "text":
+                    pieces.append(ev.text)
+                    self._speed_add(ev.text)
                     try:
-                        on_delta(piece)
+                        on_delta(ev.text)
                     except Exception:
                         pass
-                rsn = delta.get("reasoning_content") or delta.get("reasoning")
-                if rsn:
-                    self._speed_add(str(rsn), thinking=True)
+                elif ev.type == "reasoning":
+                    self._speed_add(ev.text, thinking=True)
                     if on_think is not None:
                         try:
-                            on_think(str(rsn))
+                            on_think(ev.text)
                         except Exception:
                             pass
                     else:
-                        reasoning.append(str(rsn))
-                for tc in (delta.get("tool_calls") or []):
-                    idx = tc.get("index", 0)
-                    slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                    if tc.get("id"):
-                        slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        slot["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["arguments"] += fn["arguments"]
+                        reasoning.append(ev.text)
+                elif ev.type == "tool_call" and ev.tool_call is not None:
+                    calls.append(ev.tool_call)
+                elif ev.type == "usage" and ev.usage:
+                    self._speed_calibrate(ev.usage)
+                elif ev.type == "done":
+                    if ev.finish_reason:
+                        finish_reason = ev.finish_reason
         except Exception:
             pass
         finally:
@@ -957,23 +1060,25 @@ class ModelConnection:
             except Exception:
                 pass
 
+        if finish_reason:
+            self.last_finish_reason = _normalize_finish_reason(finish_reason)
+
         if reasoning:
             self._output_thinking("".join(reasoning))
 
         text = "".join(pieces)
-        if tc_acc:
+        if calls:
             # 这一轮其实是工具调用：已流出的文字作废，让调用方清屏
             try:
                 on_delta(None)
             except Exception:
                 pass
-            calls = []
-            for i in sorted(tc_acc):
-                slot = tc_acc[i]
-                calls.append({"id": slot["id"] or f"call_{i}", "type": "function",
-                              "function": {"name": slot["name"],
-                                           "arguments": slot["arguments"] or "{}"}})
-            return text, {"choices": [{"message": {"content": text, "tool_calls": calls}}]}
+            raw_calls = [{"id": c.id or f"call_{i}", "type": "function",
+                          "function": {"name": c.name,
+                                       "arguments": c.arguments_json() or "{}"}}
+                         for i, c in enumerate(calls)]
+            return text, {"choices": [{"message": {"content": text,
+                                                   "tool_calls": raw_calls}}]}
         return text, None
 
     def _process_thinking_content(self, response):

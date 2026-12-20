@@ -204,6 +204,7 @@ class AnthropicAdapter(Adapter):
 
     def iter_stream(self, lines: Iterable[Any]) -> Iterator[StreamEvent]:
         blocks: Dict[int, Dict[str, Any]] = {}
+        finish_reason = ""
         for event, payload in iter_sse(lines):
             if not payload:
                 continue
@@ -252,11 +253,19 @@ class AnthropicAdapter(Adapter):
                 yield StreamEvent("error", error=str(err.get("message") or err))
                 return
 
+            elif etype == "message_delta":
+                # 结束原因在 message_delta.delta.stop_reason（content_block 阶段没有）。
+                # max_tokens 表示撞上限被截断 —— 不收的话上层无法区分正常结束与截断。
+                sd = obj.get("delta") or {}
+                sr = sd.get("stop_reason")
+                if sr:
+                    finish_reason = str(sr)
+
             elif etype == "message_stop":
-                yield StreamEvent("done")
+                yield StreamEvent("done", finish_reason=finish_reason)
                 return
 
-        yield StreamEvent("done")
+        yield StreamEvent("done", finish_reason=finish_reason)
 
     def describe_error(self, status_code: int, text: str) -> str:
         msg = ""

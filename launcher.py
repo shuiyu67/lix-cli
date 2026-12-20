@@ -115,6 +115,10 @@ PIP_MAP = {
     'skimage': 'scikit-image',
     'bs4': 'beautifulsoup4',
     'google': 'protobuf',
+    'win32api': 'pywin32',
+    'win32gui': 'pywin32',
+    'win32con': 'pywin32',
+    'win32clipboard': 'pywin32',
 }
 # 标准库/系统自带，跳过安装
 STDLIB_SKIP = {'tkinter', 'msvcrt', 'winsound', 'ctypes', 'readline', 'getpass', 'tty', 'termios'}
@@ -157,6 +161,7 @@ class Launcher:
             'colorama', 'openai', 'requests', 'ollama', 'pygame',
             'PIL', 'cv2', 'numpy', 'ascii_magic', 'matplotlib', 'pandas',
             'jedi', 'websockets', 'websocket', 'textual', 'rich',
+            'win32api', 'win32gui', 'win32con', 'win32clipboard', 'mss', 'pyautogui',
         }
 
     # ── 清屏 ──
@@ -597,7 +602,11 @@ class Launcher:
 
     def quick_check(self):
         """不打扰快路径判定：Python 在 + 核心依赖在 + 配置文件在 → 直接进主程序"""
-        candidates = [sys.executable] if sys.executable else []
+        # 冻结态（PyInstaller exe）下 sys.executable 是启动器自己，不是 Python。
+        # 把它当候选会 subprocess 起一个自己 → 无限递归（实测瞬间 17 个进程）。
+        # 只有非冻结态才把它算作候选（那时它是 python 解释器）。
+        candidates = [] if getattr(sys, 'frozen', False) else (
+            [sys.executable] if sys.executable else [])
         candidates += ['python3', 'python']
         for cmd in candidates:
             if not cmd:

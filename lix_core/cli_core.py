@@ -671,6 +671,23 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             "content": content
         })
         self._display_response(content, is_continue=is_continue)
+        self._maybe_warn_truncated()
+
+    def _maybe_warn_truncated(self):
+        """回答被 max_tokens 截断时提示一句。
+
+        单独一行、不进历史：正文进历史后模型下一轮会当成自己说过的话，
+        提示语混进去会污染上下文。
+        """
+        try:
+            eng = getattr(self, "current_engine", None)
+            if eng is None:
+                return
+            notice = eng.consume_truncation_notice()
+        except Exception:
+            return
+        if notice:
+            emit(self, f"{Fore.YELLOW}! {notice}{Style.RESET_ALL}")
 
     def _record_only(self, content):
         """只记入助手消息（原文部分分支不立即显示）"""
@@ -1365,6 +1382,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             self.handle_providers_command(user_input[11:].strip())
             return True
 
+        # /gui 桌面 computer use 命令族（UIA / 像素 / 系统级，仅 Windows）
+        if user_input == '/gui' or user_input.startswith('/gui '):
+            self.handle_gui_command(user_input[5:].strip())
+            return True
+
         # /plan 进入 PLAN 模式（只读规划 → 审批 → 执行）
         if user_input == '/plan' or user_input.startswith('/plan '):
             sub = user_input[6:].strip() if user_input.startswith('/plan ') else ''
@@ -1599,6 +1621,130 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             return True
 
         return False
+
+    def handle_gui_command(self, args: str):
+        """/gui 桌面 computer use 命令族（UIA / 像素 / 系统级，仅 Windows）。"""
+        try:
+            from .gui_ctrl import desktop
+        except Exception as e:
+            print(f"{Fore.RED}桌面控制模块不可用: {e}{Style.RESET_ALL}")
+            return
+
+        args = (args or "").strip()
+        if not args or args in ("help", "h", "?"):
+            self._show_gui_help()
+            return
+
+        sub = args.split()[0].lower()
+        rest = args[len(sub):].strip()
+
+        if sub == "status":
+            st = desktop.gui_status()
+            print(f"{Fore.CYAN}桌面控制状态{Style.RESET_ALL}")
+            print(f"  屏幕  : {st['screen'][0]} x {st['screen'][1]}")
+            print(f"  显示器: {st['monitors']}")
+            print(f"  UIA   : {'可用（元素树）' if st['uia_available'] else '不可用（降级窗口树）'}")
+
+        elif sub == "windows":
+            ws = desktop.windows_list()
+            print(f"{Fore.CYAN}窗口列表（{len(ws)}）{Style.RESET_ALL}")
+            for w in ws:
+                print(f"  [{w['hwnd']}] {w['title'][:40]}  ({w['class']})")
+
+        elif sub == "look":
+            import os, time
+            img = desktop.look()
+            d = os.path.join(os.path.expanduser("~"), ".lix", "gui-shots")
+            os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, f"gui_look_{int(time.time())}.png")
+            img.save(path)
+            print(f"{Fore.GREEN}截图已保存: {path}{Style.RESET_ALL}")
+
+        elif sub == "click":
+            parts = rest.split()
+            if len(parts) < 2:
+                print(f"{Fore.RED}用法: /gui click <x> <y>{Style.RESET_ALL}")
+                return
+            try:
+                x, y = int(parts[0]), int(parts[1])
+            except ValueError:
+                print(f"{Fore.RED}坐标需为整数{Style.RESET_ALL}")
+                return
+            pos = desktop.click_at(x, y)
+            print(f"{Fore.GREEN}点击完成，光标位置: {pos}{Style.RESET_ALL}")
+
+        elif sub == "type":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui type <文本>{Style.RESET_ALL}")
+                return
+            n = desktop.type_text(rest)
+            print(f"{Fore.GREEN}已输入 {n} 字{Style.RESET_ALL}")
+
+        elif sub == "press":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui press <键>{Style.RESET_ALL}")
+                return
+            desktop.press(rest)
+            print(f"{Fore.GREEN}已按下: {rest}{Style.RESET_ALL}")
+
+        elif sub == "hotkey":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui hotkey <组合键>{Style.RESET_ALL}")
+                return
+            desktop.hotkey(rest)
+            print(f"{Fore.GREEN}已发送组合键: {rest}{Style.RESET_ALL}")
+
+        elif sub == "scroll":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui scroll <格数>{Style.RESET_ALL}")
+                return
+            try:
+                desktop.scroll(int(rest))
+                print(f"{Fore.GREEN}已滚动 {rest} 格{Style.RESET_ALL}")
+            except ValueError:
+                print(f"{Fore.RED}格数需为整数{Style.RESET_ALL}")
+
+        elif sub == "find":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui find <文本>{Style.RESET_ALL}")
+                return
+            pt = desktop.click_text(rest)
+            print(f"{Fore.GREEN}找到并点击: {pt}{Style.RESET_ALL}"
+                  if pt else f"{Fore.YELLOW}未找到: {rest}{Style.RESET_ALL}")
+
+        elif sub == "findimg":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui findimg <模板路径>{Style.RESET_ALL}")
+                return
+            pt = desktop.click_image(rest)
+            print(f"{Fore.GREEN}找到并点击: {pt}{Style.RESET_ALL}"
+                  if pt else f"{Fore.YELLOW}未找到图片: {rest}{Style.RESET_ALL}")
+
+        elif sub == "activate":
+            if not rest:
+                print(f"{Fore.RED}用法: /gui activate <窗口标题>{Style.RESET_ALL}")
+                return
+            r = desktop.activate(rest)
+            print(f"{Fore.GREEN}已激活窗口: {r['hwnd']}{Style.RESET_ALL}"
+                  if r else f"{Fore.YELLOW}未找到窗口: {rest}{Style.RESET_ALL}")
+
+        else:
+            print(f"{Fore.RED}未知子命令: {sub}{Style.RESET_ALL}")
+            self._show_gui_help()
+
+    def _show_gui_help(self):
+        print(f"{Fore.CYAN}/gui 桌面 computer use 命令{Style.RESET_ALL}")
+        print("  status            环境与能力状态")
+        print("  windows           列出可见窗口")
+        print("  look              截图并保存到 ~/.lix/gui-shots")
+        print("  click <x> <y>     点击坐标")
+        print("  type <文本>       输入文本")
+        print("  press <键>        按下一个键")
+        print("  hotkey <组合键>   组合键（如 ctrl+c）")
+        print("  scroll <格数>     滚动滚轮")
+        print("  find <文本>       找文本并点击")
+        print("  findimg <模板>   找图并点击")
+        print("  activate <标题>   激活窗口")
 
     def _run_cli_loop(self):
         """运行 CLI 主循环"""

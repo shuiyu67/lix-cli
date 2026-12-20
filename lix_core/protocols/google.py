@@ -232,6 +232,7 @@ class GoogleAdapter(Adapter):
 
     def iter_stream(self, lines: Iterable[Any]) -> Iterator[StreamEvent]:
         seen_calls = set()
+        finish_reason = ""
         for _event, payload in iter_sse(lines):
             if not payload or payload == "[DONE]":
                 continue
@@ -242,6 +243,11 @@ class GoogleAdapter(Adapter):
             cands = obj.get("candidates") or []
             if not cands:
                 continue
+            # 截断信号：finishReason=MAX_TOKENS 表示撞到 max_tokens 上限。
+            # 收不到的话上层无法区分「正常说完」和「说到一半被砍」。
+            fr = cands[0].get("finishReason")
+            if fr:
+                finish_reason = str(fr)
             parts = (cands[0].get("content") or {}).get("parts") or []
             for p in parts:
                 if not isinstance(p, dict):
@@ -263,7 +269,7 @@ class GoogleAdapter(Adapter):
                         name=fc.get("name") or "",
                         arguments=args,
                     ))
-        yield StreamEvent("done")
+        yield StreamEvent("done", finish_reason=finish_reason)
 
     def describe_error(self, status_code: int, text: str) -> str:
         msg = ""

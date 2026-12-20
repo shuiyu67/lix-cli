@@ -78,6 +78,7 @@ class OpenAIChatAdapter(Adapter):
 
     def iter_stream(self, lines: Iterable[Any]) -> Iterator[StreamEvent]:
         acc: Dict[int, Dict[str, str]] = {}
+        finish_reason = ""
         for _event, payload in iter_sse(lines):
             if payload == "":
                 continue
@@ -87,9 +88,22 @@ class OpenAIChatAdapter(Adapter):
                 obj = json.loads(payload)
             except (TypeError, ValueError):
                 continue
+            # 有些端点（DeepSeek 等）在结尾 chunk 带 usage，
+            # 这时哪怕没有 choices 也要先读它，用于校准字符→token 的估算比率。
+            u = obj.get("usage")
+            if isinstance(u, dict) and u.get("completion_tokens"):
+                try:
+                    yield StreamEvent("usage", usage=int(u["completion_tokens"]))
+                except (TypeError, ValueError):
+                    pass
             choices = obj.get("choices") or []
             if not choices:
                 continue
+            # 截断信号：finish_reason=length 表示撞到 max_tokens 上限。
+            # 不收的话上层无法区分「正常说完」和「说到一半被砍」。
+            fr = choices[0].get("finish_reason")
+            if fr:
+                finish_reason = str(fr)
             delta = choices[0].get("delta") or {}
             piece = delta.get("content")
             if piece:
@@ -115,4 +129,4 @@ class OpenAIChatAdapter(Adapter):
                 name=slot["name"],
                 arguments=safe_json_obj(slot["arguments"]),
             ))
-        yield StreamEvent("done")
+        yield StreamEvent("done", finish_reason=finish_reason)

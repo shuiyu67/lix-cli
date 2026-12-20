@@ -77,12 +77,13 @@ class LLMResult:
 
 @dataclass
 class StreamEvent:
-    """流式事件。type ∈ {text, reasoning, tool_call, done, error}"""
+    """流式事件。type ∈ {text, reasoning, tool_call, done, error, usage}"""
     type: str
     text: str = ""
     tool_call: Optional[ToolCall] = None
     finish_reason: str = ""
     error: str = ""
+    usage: Optional[int] = None   # 服务端给的 completion_tokens（有则优先于估算）
 
 
 # ───────────────────────── 通用工具 ─────────────────────────

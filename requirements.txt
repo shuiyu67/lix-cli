@@ -13,5 +13,8 @@ ascii-magic          # import ascii_magic（可选，图像转字符画）
 pygame               # 任务提示音（lix_core/notify_sound）
 textual              # TUI（不可用时自动回退 rich 面板）
 rich
+pywin32              # /gui 桌面控制（import win32api / win32gui / win32clipboard）
+mss                  # /gui 截图与显示器信息
+pyautogui            # /gui 鼠标键盘操作
 
 # 标准库（无需安装，列此备查）：tkinter / ctypes / msvcrt / winsound / readline

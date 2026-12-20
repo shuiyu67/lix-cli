@@ -186,13 +186,21 @@ class OpenAIResponsesAdapter(Adapter):
                         thinks.append(c["text"])
 
         usage = data.get("usage") or {}
+        # Responses 协议被截断时 status=incomplete，
+        # 真正原因在 incomplete_details.reason（如 max_output_tokens）。
+        # 只读 status 会拿到 "incomplete"，上层归一不到 "length"。
+        finish = data.get("status") or ""
+        if str(finish).lower() == "incomplete":
+            detail = (data.get("incomplete_details") or {}).get("reason")
+            if detail:
+                finish = str(detail)
         return LLMResult(
             text="".join(texts),
             tool_calls=calls,
             reasoning="".join(thinks),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
-            finish_reason=data.get("status") or "",
+            finish_reason=finish,
             raw=data,
         )
 
@@ -200,6 +208,7 @@ class OpenAIResponsesAdapter(Adapter):
         """兼容两代事件名：output_text.delta（现行）与 text.delta（早期预览）。"""
         buffers: Dict[int, Dict[str, Any]] = {}
         emitted: Dict[int, ToolCall] = {}
+        finish_reason = ""
 
         for event, payload in iter_sse(lines):
             if not payload or payload == "[DONE]":
@@ -263,7 +272,13 @@ class OpenAIResponsesAdapter(Adapter):
                 for i, call in enumerate(self.parse_response(resp).tool_calls):
                     if i not in emitted:
                         yield StreamEvent("tool_call", tool_call=call)
-                yield StreamEvent("done")
+                # 截断信号：incomplete 时真正原因在 incomplete_details.reason
+                finish_reason = resp.get("status") or ""
+                if str(finish_reason).lower() == "incomplete":
+                    detail = (resp.get("incomplete_details") or {}).get("reason")
+                    if detail:
+                        finish_reason = str(detail)
+                yield StreamEvent("done", finish_reason=finish_reason)
                 return
 
             elif etype in ("error", "response.failed"):
@@ -282,7 +297,7 @@ class OpenAIResponsesAdapter(Adapter):
                     name=slot["name"],
                     arguments=safe_json_obj(slot.get("args")),
                 ))
-        yield StreamEvent("done")
+        yield StreamEvent("done", finish_reason=finish_reason)
 
     def describe_error(self, status_code: int, text: str) -> str:
         msg = ""

@@ -1,38 +1,149 @@
-# ── 安全代码沙箱 v2（子进程隔离） ──
+"""安全代码沙箱 v3（Job Object 资源限制 + 子进程隔离 + 白名单导入）
 
-import ast as _ast
-import re
+v3 变更（相对 v2）：
+- 删除 AST 静态检查层（v2 的 _SandboxASTChecker、_BLOCKED_* 常量）
+- 删除 POSIX resource 模块（Windows 上无效，_HAS_RESOURCE 恒 False）
+- 新增 Windows Job Object 资源限制：内存 256MB、CPU 30s、进程数 10、KILL_ON_JOB_CLOSE
+- 保留白名单导入、网络阻断、子进程隔离、环境剥离
+
+安全模型：不依赖静态语法分析，改为 OS 级资源限制 + 能力白名单。
+代码能做的受限于：白名单模块、Job Object 资源上限、网络阻断。
+"""
+import json
 import textwrap as _textwrap
 import tempfile as _tempfile
+import ctypes
 
-try:
-    import resource as _resource_mod
-    _HAS_RESOURCE = hasattr(_resource_mod, 'setrlimit')
-except ImportError:
-    _resource_mod = None
-    _HAS_RESOURCE = False
+# ── Job Object 常量（Win32 SDK JOBOBJECT_BASIC_LIMIT_INFORMATION::LimitFlags 位定义）──
+# 取值与 winnt.h 一致，勿改：
+_JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002      # 每进程用户态时间上限，配合 PerProcessUserTimeLimit
+_JOB_OBJECT_LIMIT_JOB_TIME = 0x00000004          # 整作业用户态时间上限，配合 PerJobUserTimeLimit
+_JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008    # 同名进程数上限，配合 ActiveProcessLimit
+_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100    # 每进程内存上限，配合 ProcessMemoryLimit
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200        # 整作业内存上限，配合 JobMemoryLimit
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000 # 关闭最后一个句柄时终止作业内所有进程
 
-_BLOCKED_MODULES = frozenset({
-    'os', 'sys', 'subprocess', 'shutil', 'socket', 'pickle',
-    'marshal', 'ctypes', 'multiprocessing', 'threading',
-    'signal', 'resource', 'posix', 'nt', 'builtins',
-    'importlib', 'code', 'codeop', 'bdb', 'pdb',
-    'compileall', 'py_compile', 'zipimport', 'pkgutil',
-    'http', 'urllib', 'ftplib', 'smtplib', 'xmlrpc',
-    'asyncio', 'concurrent', '_thread',
-})
-_BLOCKED_NAMES = frozenset({
-    'exec', 'eval', 'compile', 'execfile', 'open',
-    'globals', 'locals', 'vars', 'getattr', 'setattr',
-    'delattr', '__import__', '__builtins__', '__subclasses__',
-    '__loader__', '__spec__', '__file__', '__name__',
-    'breakpoint', 'exit', 'quit', 'help',
-})
-_BLOCKED_AST_PATTERNS = [
-    r'__', r'\beval\b', r'\bexec\b', r'\bcompile\b',
-    r'\bglobals\b', r'\blocals\b', r'\bgetattr\b',
-    r'\bsetattr\b', r'\b__import__\b', r'\bbreakpoint\b',
-]
+_JOB_EXTENDED_LIMIT = 9  # JobObjectExtendedLimitInformation
+
+_JOB_MEMORY_LIMIT = 256 * 1024 * 1024
+_JOB_PROCESS_MEMORY_LIMIT = 256 * 1024 * 1024
+_JOB_CPU_TIME_LIMIT_100NS = 30 * 10_000_000  # 30s in 100ns units
+_JOB_ACTIVE_PROCESS_LIMIT = 10
+
+# ── Job Object 结构体 ──
+class _LARGE_INTEGER(ctypes.Union):
+    _fields_ = [("QuadPart", ctypes.c_longlong),
+                ("LowPart", ctypes.c_ulong),
+                ("HighPart", ctypes.c_long)]
+
+class _JOBOBJECT_BASIC_LIMIT(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", _LARGE_INTEGER),
+        ("PerJobUserTimeLimit", _LARGE_INTEGER),
+        ("LimitFlags", ctypes.c_ulong),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_ulong),
+        ("Affinity", ctypes.c_void_p),
+        ("PriorityClass", ctypes.c_ulong),
+        ("SchedulingClass", ctypes.c_ulong),
+    ]
+
+class _JOBOBJECT_IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+class _JOBOBJECT_EXTENDED_LIMIT(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT),
+        ("IoInfo", _JOBOBJECT_IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+# ── Job Object API ──
+_kernel32 = None
+_HAS_JOB_OBJECT = False
+
+def _init_job_api():
+    global _kernel32, _HAS_JOB_OBJECT
+    if _kernel32 is not None:
+        return
+    try:
+        _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        _kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        _kernel32.SetInformationJobObject.restype = ctypes.c_long
+        _kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        _kernel32.AssignProcessToJobObject.restype = ctypes.c_long
+        _kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        _kernel32.TerminateJobObject.restype = ctypes.c_long
+        _kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        _HAS_JOB_OBJECT = True
+    except Exception:
+        _HAS_JOB_OBJECT = False
+
+
+def create_job_object():
+    """创建 Job Object 并设置资源限制。返回句柄，失败返回 None。"""
+    _init_job_api()
+    if not _HAS_JOB_OBJECT:
+        return None
+    try:
+        job = _kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        ext = _JOBOBJECT_EXTENDED_LIMIT()
+        ext.BasicLimitInformation.LimitFlags = (
+            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+            _JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+            _JOB_OBJECT_LIMIT_JOB_TIME |
+            _JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+            _JOB_OBJECT_LIMIT_JOB_MEMORY
+        )
+        ext.BasicLimitInformation.ActiveProcessLimit = _JOB_ACTIVE_PROCESS_LIMIT
+        ext.BasicLimitInformation.PerJobUserTimeLimit.QuadPart = _JOB_CPU_TIME_LIMIT_100NS
+        ext.ProcessMemoryLimit = _JOB_PROCESS_MEMORY_LIMIT
+        ext.JobMemoryLimit = _JOB_MEMORY_LIMIT
+        hr = _kernel32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMIT, ctypes.byref(ext), ctypes.sizeof(ext))
+        if hr < 0:  # S_FALSE(1) 不算错误，只有负值（错误码）才算失败
+            _kernel32.CloseHandle(job)
+            return None
+        return job
+    except Exception:
+        return None
+
+
+def assign_process_to_job(job, proc_handle):
+    """将子进程关联到 Job Object。返回是否成功。"""
+    _init_job_api()
+    if not _HAS_JOB_OBJECT or not job or not proc_handle:
+        return False
+    hr = _kernel32.AssignProcessToJobObject(
+        ctypes.c_void_p(job), ctypes.c_void_p(proc_handle))
+    # AssignProcessToJobObject 返回 BOOL：非零成功，0 失败
+    return bool(hr)
+
+
+def close_job(job):
+    """关闭 Job Object。KILL_ON_JOB_CLOSE 会杀掉所有关联进程。"""
+    _init_job_api()
+    if job:
+        _kernel32.CloseHandle(ctypes.c_void_p(job))
+
+
+# ── 白名单 ──
 _SAFE_WHITELIST = [
     'json', 'math', 'datetime', 'random', 'collections',
     'itertools', 'functools', 'operator', 'typing', 're',
@@ -43,78 +154,9 @@ _SAFE_WHITELIST = [
 ]
 
 
-class _SandboxASTChecker(_ast.NodeVisitor):
-    """AST 级安全分析"""
-    def __init__(self):
-        self.violations = []
-
-    def _check(self, name, node):
-        if name in _BLOCKED_NAMES:
-            self.violations.append(f"blocked name: {name} (line {getattr(node,'lineno',0)})")
-        if name.split('.')[0] in _BLOCKED_MODULES:
-            self.violations.append(f"blocked module: {name} (line {getattr(node,'lineno',0)})")
-
-    def visit_Import(self, node):
-        for alias in node.names:
-            self._check(alias.name, node)
-        self.generic_visit(node)
-
-    def visit_ImportFrom(self, node):
-        if node.module:
-            self._check(node.module, node)
-        self.generic_visit(node)
-
-    def visit_Call(self, node):
-        if isinstance(node.func, _ast.Name):
-            self._check(node.func.id, node)
-        elif isinstance(node.func, _ast.Attribute):
-            if isinstance(node.func.value, _ast.Name):
-                if node.func.value.id in _BLOCKED_NAMES:
-                    self.violations.append(f"blocked call: {node.func.value.id}.{node.func.attr} (line {getattr(node,'lineno',0)})")
-        self.generic_visit(node)
-
-    def visit_Name(self, node):
-        self._check(node.id, node)
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node):
-        if node.attr.startswith('__') and node.attr.endswith('__'):
-            _SAFE_DUNDERS = ('__init__','__str__','__repr__','__len__','__contains__',
-                             '__iter__','__eq__','__ne__','__lt__','__gt__','__le__',
-                             '__ge__','__hash__','__bool__','__add__','__sub__',
-                             '__mul__','__truediv__','__floordiv__','__mod__','__pow__',
-                             '__enter__','__exit__')
-            if node.attr not in _SAFE_DUNDERS:
-                self.violations.append(f"blocked dunder: {node.attr} (line {getattr(node,'lineno',0)})")
-        self.generic_visit(node)
-
-    def visit_Delete(self, node):
-        self.violations.append(f"blocked del (line {getattr(node,'lineno',0)})")
-        self.generic_visit(node)
-
-    def visit_Global(self, node):
-        self.violations.append(f"blocked global (line {getattr(node,'lineno',0)})")
-        self.generic_visit(node)
-
-    def visit_Nonlocal(self, node):
-        self.violations.append(f"blocked nonlocal (line {getattr(node,'lineno',0)})")
-        self.generic_visit(node)
-
-    def check(self, code):
-        self.violations = []
-        for p in _BLOCKED_AST_PATTERNS:
-            if re.search(p, code, re.IGNORECASE):
-                self.violations.append(f"regex match: {p}")
-        try:
-            tree = _ast.parse(code)
-        except SyntaxError as e:
-            return False, [f"syntax error: {e}"]
-        self.visit(tree)
-        return len(self.violations) == 0, self.violations
-
-
+# ── 沙箱工作脚本生成 ──
 def _make_sandbox_worker(code, variables_json, whitelist_json, work_dir):
-    """生成子进程隔离脚本"""
+    """生成子进程隔离脚本（v3：无 AST 检查，仅白名单 + 网络阻断 + 受限 builtins）"""
     return _textwrap.dedent(f'''\
 import sys, os, json, io, traceback
 from contextlib import redirect_stdout, redirect_stderr
@@ -140,8 +182,6 @@ for m in WHITELIST:
     try: safe_modules[m] = __import__(m)
     except ImportError: pass
 
-# 受限 __import__：只放行白名单根模块（import 语句内建走这里），
-# 否则锁 __builtins__ 后合法 import 也会失效。
 _real_import = __import__
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     root = name.split('.')[0]
@@ -169,8 +209,6 @@ exec_vars = {{}}
 exec_vars.update(safe_builtins)
 exec_vars.update(safe_modules)
 exec_vars.update(user_vars)
-# 锁定 __builtins__：不显式设置时 Python 会自动注入真实 builtins，
-# 白名单外的内建（input/id/…）会静默可达；锁上后用户代码只见 safe_builtins。
 exec_vars['__builtins__'] = safe_builtins
 
 stdout_buf = io.StringIO()
@@ -197,4 +235,3 @@ sys.stdout.write(json.dumps(result_data, ensure_ascii=False))
 
 
 _sandbox_work_dir = _tempfile.mkdtemp(prefix='lix_sandbox_')
-_sandbox_checker = _SandboxASTChecker()

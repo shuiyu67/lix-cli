@@ -8,32 +8,20 @@ from datetime import datetime
 
 from .config import logger
 from .sandbox import (
-    _sandbox_checker, _make_sandbox_worker, _sandbox_work_dir,
-    _HAS_RESOURCE, _SAFE_WHITELIST, _resource_mod,
+    _make_sandbox_worker, _sandbox_work_dir, _SAFE_WHITELIST,
+    create_job_object, assign_process_to_job, close_job,
 )
 
 
 class CodeExecMixin:
-    """代码沙箱执行相关方法"""
+    """代码沙箱执行相关方法（v3：Job Object 资源限制，无 AST 检查）"""
 
     def request_code_execution(self, liugin_name, code, timeout=None, variables=None, context=None):
-        """
-        插件代码执行请求接口
-        """
+        """插件代码执行请求接口"""
         if not self.code_execution_enabled:
             return {
                 'success': False,
                 'result': '代码执行功能已禁用',
-                'stdout': '',
-                'stderr': '',
-                'execution_time': 0,
-                'memory_usage': 0
-            }
-
-        if not self._is_code_safe(code):
-            return {
-                'success': False,
-                'result': '代码包含潜在危险操作，已阻止执行',
                 'stdout': '',
                 'stderr': '',
                 'execution_time': 0,
@@ -83,26 +71,8 @@ class CodeExecMixin:
                 'memory_usage': 0
             }
 
-    def _is_code_safe(self, code):
-        """检查代码是否安全（使用 v2 AST+正则 沙箱检查器）"""
-        safe, violations = _sandbox_checker.check(code)
-        if not safe:
-            logger.warning(f"代码安全检查失败: {violations}")
-        return safe
-
     def _execute_code_safely(self, code, timeout, variables=None):
-        """
-        在安全沙箱中执行代码（v2 子进程隔离）
-        """
-        safe, violations = _sandbox_checker.check(code)
-        if not safe:
-            return {
-                'success': False,
-                'result': '代码包含潜在危险操作，已阻止执行',
-                'stdout': '', 'stderr': '; '.join(violations[:5]),
-                'execution_time': 0, 'memory_usage': 0
-            }
-
+        """在 Job Object 沙箱中执行代码（v3：无 AST 检查）"""
         vars_json = json.dumps(variables or {}, ensure_ascii=False, default=str)
         wl = getattr(self, 'code_execution_whitelist', None) or _SAFE_WHITELIST
         whitelist_json = json.dumps(wl)
@@ -120,17 +90,60 @@ class CodeExecMixin:
             if val:
                 safe_env[key] = val
 
+        # 创建 Job Object
+        job = create_job_object()
+        job_used = job is not None
+
         start_time = time.time()
+        proc = None
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 [sys.executable, '-c', script],
-                capture_output=True, timeout=timeout,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
                 cwd=_sandbox_work_dir, env=safe_env,
-                preexec_fn=CodeExecMixin._sandbox_set_limits if _HAS_RESOURCE else None,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0,
             )
+
+            # 关联子进程到 Job Object
+            if job_used and proc.pid:
+                try:
+                    import ctypes
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    kernel32.OpenProcess.restype = ctypes.c_void_p
+                    kernel32.OpenProcess.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+                    # AssignProcessToJobObject 需要 PROCESS_SET_QUOTA|PROCESS_TERMINATE，
+                    # 只给 QUERY_INFORMATION 会被拒（err=5 ACCESS_DENIED）
+                    hProc = kernel32.OpenProcess(0x0100 | 0x0001 | 0x0400, False, proc.pid)
+                    if hProc:
+                        if not assign_process_to_job(job, hProc):
+                            logger.warning("子进程关联 Job Object 失败，继续执行")
+                        kernel32.CloseHandle(hProc)
+                except Exception as e:
+                    logger.warning(f"Job Object 关联失败: {e}")
+
+            try:
+                stdout_data, stderr_data = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # 超时：杀进程，Job Object 的 KILL_ON_JOB_CLOSE 会兜底
+                if proc.poll() is None:
+                    proc.kill()
+                try:
+                    stdout_data, stderr_data = proc.communicate(timeout=5)
+                except Exception:
+                    stdout_data, stderr_data = b'', b''
+                elapsed = time.time() - start_time
+                return {
+                    'success': False,
+                    'result': f'代码执行超时（超过{timeout}秒）',
+                    'stdout': stdout_data.decode('utf-8', errors='replace')[:1000000],
+                    'stderr': stderr_data.decode('utf-8', errors='replace')[:1000000],
+                    'execution_time': elapsed, 'memory_usage': 0
+                }
+
             elapsed = time.time() - start_time
-            stdout = proc.stdout.decode('utf-8', errors='replace')[:1000000]
-            stderr = proc.stderr.decode('utf-8', errors='replace')[:1000000]
+            stdout = stdout_data.decode('utf-8', errors='replace')[:1000000]
+            stderr = stderr_data.decode('utf-8', errors='replace')[:1000000]
 
             try:
                 data = json.loads(stdout)
@@ -150,13 +163,6 @@ class CodeExecMixin:
                     'execution_time': elapsed, 'memory_usage': 0
                 }
 
-        except subprocess.TimeoutExpired:
-            return {
-                'success': False,
-                'result': f'代码执行超时（超过{timeout}秒）',
-                'stdout': '', 'stderr': '',
-                'execution_time': timeout, 'memory_usage': 0
-            }
         except Exception as e:
             return {
                 'success': False,
@@ -164,20 +170,10 @@ class CodeExecMixin:
                 'stdout': '', 'stderr': traceback.format_exc(),
                 'execution_time': time.time() - start_time, 'memory_usage': 0
             }
-
-    @staticmethod
-    def _sandbox_set_limits():
-        """子进程资源限制"""
-        if not _HAS_RESOURCE or not _resource_mod:
-            return
-        try:
-            mem = 256 * 1024 * 1024  # 256MB
-            _resource_mod.setrlimit(_resource_mod.RLIMIT_AS, (mem, mem))
-            _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (30, 35))
-            _resource_mod.setrlimit(_resource_mod.RLIMIT_NPROC, (0, 0))
-            _resource_mod.setrlimit(_resource_mod.RLIMIT_FSIZE, (50*1024*1024, 50*1024*1024))
-        except (ValueError, OSError):
-            pass
+        finally:
+            # 关闭 Job Object：KILL_ON_JOB_CLOSE 会杀掉所有关联进程
+            if job_used:
+                close_job(job)
 
     def get_code_execution_history(self, limit=10):
         """获取代码执行历史"""
