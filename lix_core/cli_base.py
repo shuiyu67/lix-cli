@@ -1,4 +1,5 @@
 import os
+import json
 import importlib.util
 import uuid
 from colorama import init, Fore, Style
@@ -141,8 +142,30 @@ class BaseAICLI:
         self._clawli_monitor_running = False
         # TUI 输出回调（用于 TUI 模式下的实时输出）
         self.tui_output_callback = None
+        # 工具事件回调：tool_event_callback({"tool","args","status","result"})
+        # 供 Lix Bridge（手机端插件）推送工具调用状态，TUI/CLI 不用时为 None
+        self.tool_event_callback = None
         # 初始化用户ID（基于机器硬件动态生成）
         self.user_id = str(uuid.getnode())
+
+    def _emit_tool_event(self, tool, args="", status="calling", result=""):
+        """推送一条工具调用事件给外部通道（如 Lix Bridge）。无回调时零开销。"""
+        cb = getattr(self, "tool_event_callback", None)
+        if cb is None:
+            return
+        try:
+            if isinstance(args, dict):
+                args_text = json.dumps(args, ensure_ascii=False)
+            else:
+                args_text = str(args or "")
+            cb({
+                "tool": str(tool or ""),
+                "args": args_text[:200],
+                "status": status,
+                "result": str(result or "")[:500],
+            })
+        except Exception:
+            pass
 
     # ── 资源清理 ──
 
@@ -158,6 +181,11 @@ class BaseAICLI:
         self._stop_clawli_monitor()
         if CLAWLI_SERVER_AVAILABLE and clawli_server:
             clawli_server.stop_server()
+        try:
+            from . import bridge_server
+            bridge_server.stop_bridge_server()
+        except Exception:
+            pass
         print(f"{Fore.GREEN}资源清理完成{Style.RESET_ALL}")
 
     def __del__(self):

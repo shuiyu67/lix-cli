@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "commonjs",
+    "lib": ["es2020"],
+    "rootDir": "src",
+    "outDir": "dist",
+    "moduleResolution": "node",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "typeRoots": ["./types"]
+  },
+  "include": ["src/**/*.ts", "types/v201/**/*.d.ts"],
+  "exclude": ["node_modules", "dist"]
+}

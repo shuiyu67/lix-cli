@@ -6,7 +6,7 @@ LOVE_FILE_PATH = "love.txt"
 DEFAULT_MAX_HISTORY = 999999  # 无限制对话历史
 
 # 版本号（v8.0 基于 v5.4.1 重新立项）
-VERSION = "9.2.0"
+VERSION = "9.3.0"
 VERSION_NAME = "Lix CLI"
 
 from colorama import Fore, Style

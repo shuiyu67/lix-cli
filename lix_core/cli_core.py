@@ -857,7 +857,15 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 self._output(f"[green]  FC 调用: {tool_name}({preview[:60]})[/]")
 
                 # 通过插件管理器执行（结构化参数直通，不做字符串拼接）
+                _emit_evt = getattr(self, "_emit_tool_event", None)
+                if callable(_emit_evt):
+                    _emit_evt(tool_name, preview, "calling")
                 result = self._execute_tool_by_name(tool_name, arguments)
+                if callable(_emit_evt):
+                    is_err = bool(result) and (str(result).startswith("操作被拒绝")
+                                               or str(result).startswith("未找到工具")
+                                               or str(result).startswith("工具执行错误"))
+                    _emit_evt(tool_name, preview, "error" if is_err else "success", result)
 
                 # 记录工具结果到历史（官方 OpenAI tool 消息不含 name 字段）
                 tool_result_msg = {

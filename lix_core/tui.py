@@ -2384,7 +2384,7 @@ if TEXTUAL_AVAILABLE:
                 "",
                 "  ╔══════════════════════════════════════════════╗",
                 "  ║                                              ║",
-                "  ║    Lix CLI v9.2.0                        ║",
+                "  ║    Lix CLI v9.3.0                        ║",
                 "  ║    智能编程助手 · opencode 风格               ║",
                 "  ║                                              ║",
                 "  ╚══════════════════════════════════════════════╝",
@@ -2423,7 +2423,7 @@ if TEXTUAL_AVAILABLE:
             scroll = self.query_one("#chat-scroll")
             lines = [
                 ("", "msg-dim"),
-                ("  ◆ Lix CLI v9.2.0", "msg-welcome"),
+                ("  ◆ Lix CLI v9.3.0", "msg-welcome"),
                 ("", "msg-dim"),
                 ("   代码编辑 · 代码搜索 · Git 集成 · 多引擎", "msg-system"),
                 ("   输入 /help 查看命令 | /model 切换引擎", "msg-system"),
@@ -2591,7 +2591,7 @@ if TEXTUAL_AVAILABLE:
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
             workspace = os.path.basename(self.bridge.cwd())
             hdr.update(
-                f" ◆ Lix CLI v9.2.0 │ {workspace} │ {engine}{plan_tag}"
+                f" ◆ Lix CLI v9.3.0 │ {workspace} │ {engine}{plan_tag}"
             )
 
         def _update_status(self, text: str):
@@ -3891,6 +3891,7 @@ if TEXTUAL_AVAILABLE:
                 'sound': lambda a="": self._toggle_sound(a),
                 'palette': lambda a="": self.action_command_palette(),
                 'gui': lambda a="": self._tui_gui(a),
+                'remote': lambda a="": self._forward_to_cli(f"/remote {a}".rstrip()),
             }
 
         def _tui_gui(self, args: str):
@@ -4093,6 +4094,7 @@ if TEXTUAL_AVAILABLE:
                 ("/build", "批准 PLAN 并开始执行"),
                 ("/diff", "Diff 显示方式"),
                 ("/gui", "桌面 computer use：状态 / 截图 / 点击"),
+                ("/remote", "手机端桥接：bridge <token> / start / status / stop"),
                 ("/vim", "Vim 键位开关"),
                 ("/sound", "提示音开关"),
                 ("/palette", "命令面板（等同 Ctrl+P）"),

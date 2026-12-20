@@ -4,6 +4,57 @@
 
 ---
 
+## v9.3.0 (2026-12-20) — Lix Bridge：Operit2 手机端桥接
+
+给 Operit2（手机端）做了一条专用 WebSocket 通道 `Lix Bridge`，手机发消息让电脑上的
+AI 干活，回答边生成边回传，工具调用状态实时可见，支持把手机文件发给电脑。
+旧的 Clawli 通道（`/remote start`）保持原样，两条通道互不干扰。
+
+### PC 端
+
+- **新增 `lix_core/bridge_server.py`**：独立线程 + 独立事件循环的 WebSocket 服务端
+  - 全 JSON 帧协议：`auth{token}` → `auth_ok{version,busy}` / `auth_failed`；
+    `message{id,content,files[]}` → `ack` / `delta` / `thinking` / `tool` / `notice` / `done` / `error`；
+    `cancel{id}`、`status` → `status_result`、`ping` → `pong`
+  - token 认证（≥8 字符），单帧上限 64MB，单消息串行（忙时直接回 error 不排队）
+  - 生成跑在 worker 线程，事件用 `run_coroutine_threadsafe` 发回事件循环，不阻塞收帧
+  - **`done`/`error` 终止帧在释放忙锁之后才发**：客户端收到 `done` 立刻发下一条不会撞「正在处理上一条消息」
+  - 手机上传的文件落到 `clawli_files/`（与旧通道同目录）：文件名消毒 + 时间戳+随机前缀防重名/防穿越；
+    ≤64KB 且不含 NUL 的文本内联进 prompt，图片只给路径，其余二进制只给路径+大小
+  - 每轮对话结束自动还原 `engine.stream_callback` / `thinking_delta_callback` / `cli.tool_event_callback` / `cli._tui_cancel`
+- **新增 `/remote bridge [端口] <token>`**（默认端口 9080）：启动并打印本机 IP、端口、掩码后的 token 与手机端连接指引；
+  `/remote status` 同时显示旧服务与 Bridge 状态；`/remote stop` 两者都停；`/remote ip` 提示改为「Clawli 应用或 Operit2 插件」
+- **新增工具事件钩子 `cli.tool_event_callback`**（`_emit_tool_event`）：FC 路径（`_handle_fc_response`）与
+  JSON 协议路径（`process_tool_call`）都会在调用前/后各发一条 `calling` → `success|error`，
+  无回调时零开销；`process_tool_call` 拆为外层发事件 + `_process_tool_call_inner` 原逻辑
+- **TUI 接入 `/remote`**：命令表新增 `remote` 转发，帮助列表补一行
+- **修 `/remote status` 崩溃**：原代码直接调 `clawli_server.get_status()`，但该模块只有 `is_running()`，
+  一执行就 `AttributeError`；改为先探测 `get_status` 再回退 `is_running`
+- `cleanup_resources()` 退出时顺带停掉 Bridge
+
+### 手机端插件 `integrations/operit2_lix_bridge`
+
+- 单文件脚本包（Operit2 ToolPkg API **2.0.1**），成品 `dist/lix_bridge.js`（约 20KB，无外部依赖，直接导入）
+- 工具：`send_message`、`send_file`、`check_status`、`usage_guide`（`advice: true`）
+  - 所有工具支持 `host`/`port`/`token` 传参或 `LIX_BRIDGE_HOST`/`LIX_BRIDGE_PORT`/`LIX_BRIDGE_TOKEN` 环境变量
+  - 用 `Tools.Net.webSocket` 轮询收发（50ms 间隔），`opened` 事件后才发送，`sendIntermediateResult`
+    推送正文增量（150ms 合并）、思考、工具调用、notice
+  - 返回 `{success, message, data:{reply, tool_calls[], notice?}}`
+  - 上传走 `Tools.Files.readBinary` → base64，单次上限约 2MB（受 Operit2 单帧 4MiB 约束）
+- 源码 `src/lix_bridge.ts` + `tsconfig.json` + `package.json`；`scripts/fetch_types.py` 拉取官方 v2.0.1 类型声明
+- 官方类型声明（33 文件 / 705KB）与 `node_modules/` 不入库；`dist/` 放行入库
+- `test/e2e_node.mjs` + `test/run_e2e.py`：Node 里按 Operit2 宿主语义 mock 后连真实 Python BridgeServer 跑通 15 项断言
+- 文档：`integrations/operit2_lix_bridge/README.md`（安装、环境变量、协议、安全、市场发布）；根 README 中英文各加一段
+
+### 测试
+
+- 新增 `tests/test_bridge_server.py` 18 个用例：鉴权失败/成功、ping/status、非法 JSON、流式 delta 顺序、
+  thinking/tool/notice/done、无引擎报错、忙拒绝、取消、文件上传消毒/分类/内联/坏 base64、
+  `/remote bridge` 参数校验与启停、`_emit_tool_event` 守卫
+- 全量 **627 passed / 29 skipped**（上版 609 passed）
+
+---
+
 ## v9.2.0 (2026-12-20) — TUI 重做、打字机流式、协议统一、沙箱 v3
 
 从 v9.1.1 之后累积的两次已推送提交与本轮改动合并发布。

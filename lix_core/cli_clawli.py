@@ -211,6 +211,10 @@ class ClawliMixin:
             print(f"{Fore.YELLOW}  /remote start <端口> <密码>{Style.RESET_ALL}")
             print(f"{Fore.WHITE}    端口: 监听端口 (默认9079){Style.RESET_ALL}")
             print(f"{Fore.WHITE}    密码: PC密码 (安卓端需要输入){Style.RESET_ALL}")
+            print(f"\n{Fore.WHITE}Operit2 手机端插件 (Lix Bridge，推荐):{Style.RESET_ALL}")
+            print(f"{Fore.YELLOW}  /remote bridge <token>{Style.RESET_ALL}")
+            print(f"{Fore.WHITE}    端口: 9080 (可用 /remote bridge <端口> <token> 指定){Style.RESET_ALL}")
+            print(f"{Fore.WHITE}    token: 至少8个字符，手机端插件里填同一个{Style.RESET_ALL}")
             print(f"\n{Fore.WHITE}代理模式 (无公网IP，通过中继服务器):{Style.RESET_ALL}")
             print(f"{Fore.YELLOW}  /remote proxy <服务器> <服务器密码> <PC端口> <PC密码>{Style.RESET_ALL}")
             print(f"{Fore.WHITE}    服务器: 中继服务器地址:端口{Style.RESET_ALL}")
@@ -224,6 +228,7 @@ class ClawliMixin:
             print(f"\n{Fore.CYAN}{'='*55}{Style.RESET_ALL}")
             print(f"\n{Fore.GREEN}示例:{Style.RESET_ALL}")
             print(f"{Fore.WHITE}  /remote start 9079 mypassword{Style.RESET_ALL}")
+            print(f"{Fore.WHITE}  /remote bridge my-secret-token{Style.RESET_ALL}")
             print(f"{Fore.WHITE}  /remote proxy relay.example.com:9079 serverpwd 12345 pcpwd{Style.RESET_ALL}")
             print(f"{Fore.CYAN}{'='*55}{Style.RESET_ALL}\n")
             return
@@ -314,21 +319,46 @@ class ClawliMixin:
                     server_password, pc_port, pc_password
                 )
 
+        elif cmd == 'bridge':
+            self._start_bridge(parts[1:])
+
         elif cmd == 'stop':
             if CLAWLI_SERVER_AVAILABLE and clawli_server:
                 clawli_server.stop_server()
                 self.is_clawli_mode = False
             elif websocket_server:
                 websocket_server.stop_all()
+            try:
+                from . import bridge_server
+                bridge_server.stop_bridge_server()
+            except Exception:
+                pass
             print(f"{Fore.GREEN}远程服务已停止{Style.RESET_ALL}")
 
         elif cmd == 'status':
+            status = {}
             if CLAWLI_SERVER_AVAILABLE and clawli_server:
-                status = clawli_server.get_status()
+                getter = getattr(clawli_server, 'get_status', None)
+                if callable(getter):
+                    try:
+                        status = getter()
+                    except Exception:
+                        status = {}
+                elif hasattr(clawli_server, 'is_running'):
+                    # clawli_server 模块只有 is_running()，没有 get_status()
+                    try:
+                        status = {'running': bool(clawli_server.is_running())}
+                    except Exception:
+                        status = {}
             elif websocket_server:
                 status = websocket_server.get_status()
-            else:
-                status = {}
+
+            bridge = {}
+            try:
+                from . import bridge_server
+                bridge = bridge_server.get_bridge_status()
+            except Exception:
+                pass
 
             if status.get('running'):
                 mode = status.get('mode', 'local')
@@ -341,10 +371,19 @@ class ClawliMixin:
                     print(f"{Fore.WHITE}本机IP: {Fore.YELLOW}{status.get('local_ip', '未知')}{Style.RESET_ALL}")
                     print(f"{Fore.WHITE}端口: {Fore.YELLOW}{status.get('port', 9079)}{Style.RESET_ALL}")
                     print(f"{Fore.WHITE}已连接客户端: {Fore.YELLOW}{status.get('connected_clients', 0)}{Style.RESET_ALL}")
+            elif bridge.get('running'):
+                pass  # 下面统一打印 bridge 状态
             else:
                 print(f"{Fore.YELLOW}远程服务状态: 未启动{Style.RESET_ALL}")
                 print(f"{Fore.WHITE}使用 {Fore.CYAN}/remote start <端口> <密码>{Fore.WHITE} 启动本地服务{Style.RESET_ALL}")
+                print(f"{Fore.WHITE}使用 {Fore.CYAN}/remote bridge <token>{Fore.WHITE} 启动 Operit2 手机端桥接{Style.RESET_ALL}")
                 print(f"{Fore.WHITE}使用 {Fore.CYAN}/remote proxy ...{Fore.WHITE} 连接代理服务器{Style.RESET_ALL}")
+
+            if bridge.get('running'):
+                print(f"{Fore.GREEN}Lix Bridge 状态: 运行中 (Operit2 手机端){Style.RESET_ALL}")
+                print(f"{Fore.WHITE}端口: {Fore.YELLOW}{bridge.get('port', 9080)}{Style.RESET_ALL}")
+                print(f"{Fore.WHITE}已连接手机: {Fore.YELLOW}{bridge.get('clients', 0)}{Style.RESET_ALL}")
+                print(f"{Fore.WHITE}正在处理消息: {Fore.YELLOW}{'是' if bridge.get('busy') else '否'}{Style.RESET_ALL}")
 
         elif cmd == 'ip':
             import socket
@@ -354,10 +393,59 @@ class ClawliMixin:
                 local_ip = s.getsockname()[0]
                 s.close()
                 print(f"{Fore.GREEN}本机IP地址: {Fore.YELLOW}{local_ip}{Style.RESET_ALL}")
-                print(f"{Fore.WHITE}在 Clawli 应用中输入此IP即可连接 (仅限局域网){Style.RESET_ALL}")
+                print(f"{Fore.WHITE}在 Clawli 应用或 Operit2 插件里输入此IP即可连接 (仅限局域网){Style.RESET_ALL}")
             except Exception as e:
                 print(f"{Fore.RED}获取IP失败: {e}{Style.RESET_ALL}")
 
         else:
             print(f"{Fore.RED}未知命令: {cmd}{Style.RESET_ALL}")
-            print(f"{Fore.WHITE}可用命令: start, proxy, stop, status, ip{Style.RESET_ALL}")
+            print(f"{Fore.WHITE}可用命令: start, bridge, proxy, stop, status, ip{Style.RESET_ALL}")
+
+    def _start_bridge(self, args):
+        """/remote bridge [端口] <token> —— 启动 Operit2 手机端 Lix Bridge 服务端。"""
+        import socket as _socket
+        from . import bridge_server as _bridge
+
+        port = _bridge.DEFAULT_PORT
+        token = ""
+        if len(args) == 1:
+            if args[0].isdigit():
+                print(f"{Fore.RED}错误: 请设置 token{Style.RESET_ALL}")
+                print(f"{Fore.YELLOW}用法: /remote bridge <端口> <token>{Style.RESET_ALL}")
+                return
+            token = args[0]
+        elif len(args) >= 2:
+            try:
+                port = int(args[0])
+            except ValueError:
+                print(f"{Fore.RED}无效的端口: {args[0]}{Style.RESET_ALL}")
+                return
+            token = args[1]
+
+        if not token or len(token) < _bridge.MIN_TOKEN_LEN:
+            print(f"{Fore.RED}错误: token 至少 {_bridge.MIN_TOKEN_LEN} 个字符{Style.RESET_ALL}")
+            print(f"{Fore.YELLOW}用法: /remote bridge [端口] <token>{Style.RESET_ALL}")
+            print(f"{Fore.YELLOW}示例: /remote bridge my-secret-token{Style.RESET_ALL}")
+            return
+
+        ok = _bridge.start_bridge_server(self, token, port)
+        if not ok:
+            print(f"{Fore.RED}Lix Bridge 启动失败{Style.RESET_ALL}")
+            return
+
+        try:
+            s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            local_ip = s.getsockname()[0]
+            s.close()
+        except Exception:
+            local_ip = "未知"
+
+        print(f"\n{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"{Fore.GREEN}[Lix Bridge] Operit2 手机端服务已启动{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"{Fore.WHITE}本机IP: {Fore.YELLOW}{local_ip}{Style.RESET_ALL}")
+        print(f"{Fore.WHITE}端口: {Fore.YELLOW}{port}{Style.RESET_ALL}")
+        print(f"{Fore.WHITE}Token: {Fore.YELLOW}{'*' * len(token)} ({len(token)} 位){Style.RESET_ALL}")
+        print(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"{Fore.GREEN}在 Operit2 里用 lix_bridge 插件连接 {local_ip}:{port} 并填同一个 token{Style.RESET_ALL}\n")

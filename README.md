@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.2.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.3.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-609%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-627%20passed-brightgreen" alt="tests">
   <img src="https://img.shields.io/badge/plugins-19-blueviolet" alt="plugins">
 </p>
 
@@ -167,12 +167,19 @@ memory_plugin chat_search 图像生成
 通过 WebSocket 实现 PC 与手机双向通信：
 
 ```bash
-/remote start 9079 mypassword    # 启动本地服务
-/remote stop                      # 停止服务
-/remote status                    # 查看状态
+/remote bridge my-secret-token   # 启动 Operit2 手机端桥接（推荐，端口 9080，token ≥8 位）
+/remote start 9079 mypassword    # 启动旧版 Clawli 本地服务
+/remote stop                      # 停止服务（两者都停）
+/remote status                    # 查看状态（两者都显示）
+/remote ip                        # 查看本机 IP
 ```
 
-功能：手机发消息给 AI、AI 回复推到手机、文件传输、图片识别。
+**Operit2 手机端插件（推荐）**：手机装 `integrations/operit2_lix_bridge/dist/lix_bridge.js`
+（单文件脚本包，Operit2 ToolPkg API 2.0.1），填上电脑 IP、端口、token 即可：
+发消息让电脑上的 AI 干活、流式回传回答与工具调用状态、上传手机文件给电脑。
+详见 [integrations/operit2_lix_bridge/README.md](integrations/operit2_lix_bridge/README.md)。
+
+旧版 Clawli 通道（`/remote start`）继续保留可用，与 Lix Bridge 互不干扰。
 
 ## 安全机制
 

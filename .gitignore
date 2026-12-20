@@ -69,3 +69,11 @@ screenshots/gen_*.png
 # pytest --basetemp 产物（basetemp 放仓库内：系统临时目录会被沙箱的批量删除守卫拦截）
 .pt_*/
 .pytest_tmp/
+
+# ── Operit2 手机端插件（integrations/operit2_lix_bridge）──
+integrations/operit2_lix_bridge/node_modules/
+# 官方类型声明（外部版权文件，不随仓库分发；用 scripts/fetch_types.py 重新拉取）
+integrations/operit2_lix_bridge/types/
+# dist/ 在顶部被全局忽略，这里把插件的编译产物放出来（单文件成品要随仓库发）
+!integrations/operit2_lix_bridge/dist/
+!integrations/operit2_lix_bridge/dist/*.js

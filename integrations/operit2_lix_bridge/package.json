@@ -1,0 +1,12 @@
+{
+  "name": "operit2-lix-bridge",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Operit2 single-file script package that bridges the phone to Lix CLI on the PC.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

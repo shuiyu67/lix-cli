@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.2.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.3.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-609%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-627%20passed-brightgreen" alt="tests">
 </p>
 
 ---
@@ -77,6 +77,26 @@ python ai_cli.py
 | `speech_recognition` | Voice recording + speech-to-text |
 | `audio_player` | Audio playback |
 | `send_image` | Send images to phone (Clawli mode) |
+
+##  Remote Bridge (Operit2 on phone)
+
+Connect Operit2 on your phone to Lix CLI on the PC over LAN WebSocket:
+
+```bash
+/remote bridge my-secret-token   # start Lix Bridge (default port 9080, token >= 8 chars)
+/remote status                    # show bridge + legacy Clawli status
+/remote stop                      # stop both
+/remote ip                        # show LAN IP
+```
+
+Install `integrations/operit2_lix_bridge/dist/lix_bridge.js` (single-file script
+package, Operit2 ToolPkg API 2.0.1) in Operit2, then set `LIX_BRIDGE_HOST`,
+`LIX_BRIDGE_PORT`, `LIX_BRIDGE_TOKEN` in its env config. Tools:
+`send_message` (streams answer deltas + tool-call status), `send_file`,
+`check_status`, `usage_guide`. See
+[integrations/operit2_lix_bridge/README.md](integrations/operit2_lix_bridge/README.md).
+
+The legacy Clawli channel (`/remote start`) keeps working alongside it.
 
 ##  Safety
 

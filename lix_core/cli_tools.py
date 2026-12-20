@@ -97,6 +97,21 @@ class ToolMixin:
         """
         try:
             tool_name = tool_call_data.get('tool')
+            emit_evt = getattr(self, '_emit_tool_event', None)
+            if callable(emit_evt):
+                emit_evt(tool_name, tool_call_data.get('args') or tool_call_data.get('arguments') or "", "calling")
+            result = self._process_tool_call_inner(tool_call_data, tool_name)
+            if callable(emit_evt):
+                ok = not (isinstance(result, dict) and result.get("success") is False)
+                rtext = result.get("result", "") if isinstance(result, dict) else str(result)
+                emit_evt(tool_name, tool_call_data.get('args') or tool_call_data.get('arguments') or "",
+                         "success" if ok else "error", rtext)
+            return result
+        except Exception as e:
+            return {"result": f"处理工具调用时出错: {e}"}
+
+    def _process_tool_call_inner(self, tool_call_data, tool_name):
+        try:
             arguments = tool_call_data.get('arguments')
             if not isinstance(arguments, dict):
                 legacy_args = tool_call_data.get('args')
