@@ -4,6 +4,138 @@
 
 ---
 
+## v9.2.0 (2026-12-20) — TUI 重做、打字机流式、协议统一、沙箱 v3
+
+从 v9.1.1 之后累积的两次已推送提交与本轮改动合并发布。
+命令行模式行为不变，改动集中在 TUI 观感、模型协议层与代码沙箱。
+
+### 模型面板重做与思考挡位全集
+
+- 模型选择器：最近用过的置顶、打开时预选当前项、底部一行详情（上下文 / 协议 / 能力）
+- `Ctrl+T` 测试连接、`Ctrl+X` 删除，替代列表里原本的三个动作项
+- 添加向导 7 步收为 6 步（协议 → 地址 → 密钥 → 模型名 → 显示名 → 高级项）
+- **补上 `protocol` 字段**：原先向导不采集协议，无论填什么端点都按 `chat/completions` 发请求，
+  非 OpenAI 端点必然连不上且没有入口改。OpenAI 格式按 `base_url` 是否以 `/responses` 结尾
+  自动判定 `openai_responses`，不多占一步
+- 思考挡位全集 8 个：`none minimal low medium high xhigh max ultra`，默认只建议 `low/medium/high`
+- 新增 `thinking_map`：`{标签: effort:<档位名> | off}`，标签可自定义；非 ASCII 标签没有显式映射
+  时不下发，避免 `effort:死磕` 这类必被拒的请求。`off`（本地不发思考字段）与 `none`
+  （真发 `reasoning_effort:none`）分开
+- token 速度：流式每段增量计入字符数（CJK 1 字/token、ASCII 3.5 字符/token 估算），
+  端点自带 `usage` 时用于校准，比率按模型名记忆并夹在 0.3~3.0；状态条显示最近 2 秒滑动窗口速度
+
+### 修 Windows 底行溢出触发整屏上滚与重影
+
+底行（等待指示条 / 状态栏）写满时，conhost 会因 `ENABLE_WRAP_AT_EOL_OUTPUT` 自动换行并
+硬件上滚整屏，表现为整屏跳一下、留下残影。
+
+- 挂载时清掉 `ENABLE_WRAP_AT_EOL_OUTPUT`、保留下 `ENABLE_VIRTUAL_TERMINAL_PROCESSING`，
+  并下发 DECAWM（`\x1b[?7l`）；卸载时完整还原
+- DECAWM 与控制台模式位各自独立还原，避免 `GetConsoleMode` 失败而序列已下发时终端留在不换行状态
+- 只在真实 Windows 控制台生效：非 win32、无 TTY、Headless 驱动一律跳过
+- 提供 `LIX_NO_ANTI_WRAP=1` 整体禁用，终端兼容性出问题时用它自救
+
+### TUI 视觉重做
+
+- **字符画 logo 重做**：6×6 点阵字模生成 LIX，20 显示列，笔画统一 2 列宽，X 用逐行平移的
+  连通斜线；行级渐变 mauve→blue→sky（4 色，整数分档避免相邻同色断层）
+- **视觉轴统一**：logo 相对信息卡居中、信息卡相对终端居中、问候语与卡片左缘对齐
+- **信息卡重排**：四组带图标分组（`*` `?` `>` `-`），组间加空行；卡片宽度 95% → 62%
+  （下限 54 列、上限 72 列）
+- **强调色语义拆分**：新增 `CMD`(紫，命令) / `LINK`(蓝，链接) / `STATUS`(青，状态标签) /
+  `LABEL` / `ICON`，蓝色不再同时兼任 logo、`/help`、分隔线、模式名
+- **状态栏重排**：L1 = 模型(青)·上下文·模式(蓝)；L2 = cwd·思考挡位(紫)
+- 窄终端（<58 列）文案自动降级 + `_clip_to_width` 按显示宽度截断，49/58/72/100/120/160
+  六种宽度均无溢出
+
+### 流式输出改打字机
+
+流式本身是逐 token 推的，问题在渲染层每次重画整个缓冲区、Textual 把密集 update 合并成一帧，
+视觉上就是「整块突然出现」。新增 `TypewriterBubble(Static)`：
+
+- 双游标 `_recv` / `_shown`，定时器按速率推进 `_shown`（`TICK=0.045s`）
+- **速率跟随模型流速**：按各片到达时刻估算 cps，显示速度贴着模型走
+- **落后兜底**：落后 >300 字按比例提速，上限 80 字/帧
+- **快速收尾**：流结束按剩余量 15%/帧 打完（≈0.3s），观感是「写完最后几个字」而不是「啪一下全出来」
+- 到达时刻在引擎线程取（UI 线程里多片会被批处理成同一时刻 → 速率永远估成 0）
+
+实测（真 HTTP SSE mock）：26 个不同长度 `0→5→10→…→110`，单调不减，**0 次单帧跳跃 >30**；
+129 字一字不丢。
+
+### 斜杠菜单 / 命令面板 / 二级选择器重做
+
+- **斜杠菜单**：`#slash-menu` 加 `dock: top` 浮到输入框正上方；自绘圆角边框 + 深底色；
+  选中行 `›` 箭头 + 亮色；底部操作提示行（`↑↓ 选择 Tab 补全 Enter 执行 Esc 关闭` + 计数）
+- **命令面板**：`#pal-input` 显式 `border: none`（去掉 Input 自带边框，消除双层框线）；
+  新增 `#pal-hint` 独立一行放操作指引；标题 / 指引 / 搜索框 / 列表 / 详情五行结构
+- **分组标题**：按 kind 分组（命令 / 工具 / 引擎 / 会话 / 模型 / 删除模型 / Vim / 提示音 /
+  运行模式 / 思考挡位 / Diff），组间插 `── 命令 ──` 行
+- **标题 / 指引拆分**：新增 `_paint_title(title, hint)` 统一成标题一行 + 指引一行；
+  旧格式（带 `│`）自动拆解兼容
+- **命令说明扩写**：`_cmd_docs` 从一个词扩成「做什么 + 怎么用」，新增 `_cmd_usage` 写具体参数用法
+  （12 条带参命令）；详情行优先显示用法
+- **help 卡片补全**：补上原先缺失的 16 条命令
+
+### 协议层统一与截断提示
+
+- **openai_chat 接上适配器**：`_chat_request(messages, tools, stream)` 统一走
+  `protocols.get_adapter("openai_chat")`，适配器不可用时退回等价内联构造。
+  此前 openai_chat 永远不调用 `OpenAIChatAdapter`，四种协议里 1 种是死代码路径
+- `_fc_supported()` 判断提到两条构造路径**之前**，否则适配器路径漏掉「已知不支持 FC 就别带 tools」
+- **`finish_reason` 不再丢**：新增 `last_finish_reason`，`_normalize_finish_reason()` 把四协议的
+  截断标记归一成 `"length"`（OpenAI `length` / Anthropic `max_tokens` / Gemini `MAX_TOKENS` /
+  Responses `incomplete_details.reason`）
+- 四个适配器的 `iter_stream` 都采集结束原因（Anthropic 在 `message_delta.delta.stop_reason`，
+  `message_stop` 本身不带）；`_stream_by_protocol` 补上 `done.finish_reason` 与 `usage` 事件
+- **截断提示只走展示层**：`truncation_notice()` / `consume_truncation_notice()` 给一句可执行提示，
+  不混进正文（混进正文会污染历史，模型下一轮会当成自己说过的话）
+- `_speed_reset()` 里清空 `last_finish_reason`，避免上一轮的 `"length"` 残留成误报
+
+### 代码沙箱 v3（Windows Job Object）
+
+- 删除 AST 静态检查层（v2 的 `_SandboxASTChecker`、`_BLOCKED_*` 常量）与 POSIX `resource` 模块
+- 新增 Windows Job Object 资源限制：内存 256MB、CPU 30s、进程数 10、`KILL_ON_JOB_CLOSE`
+- 保留白名单导入、网络阻断、子进程隔离、环境剥离
+- 修 4 个致命 bug（此前限制**一条都没生效**）：
+  1. `LimitFlags` 写错层级（`ext.LimitFlags` → `ext.BasicLimitInformation.LimitFlags`）
+  2. `assign_process_to_job` 返回值写反（`return hr == 0` → `bool(hr)`）
+  3. `OpenProcess` 权限不足（`0x0400` → `0x0400 | 0x0100 | 0x0001`）
+  4. 常量值错误（`ACTIVE_PROCESS` 写成 `0x0800` 实为 `BREAKAWAY_OK`；`PROCESS_TIME` 与
+     `JOB_TIME` 拆开）
+- 行为级验证：`LimitFlags` 回读 `0x230c`；400MB 分配抛 `MemoryError`；spawn 第 10 个起报
+  `WinError 1816`；死循环被内核终止；关句柄后进程终止
+
+### 桌面控制 `/gui`（Windows）
+
+新增 `lix_core/gui_ctrl/` 分层能力包：感知层 `screen`（截图 / 找图 / 找色）、
+操作层 `mouse` / `keyboard`、系统层 `windows` / `clipboard` / `uia` / `ia`、组合层 `desktop`。
+UIA → IAccessible → 窗口树 三级降级；`/gui status|look|click|type|press|hotkey|scroll|find|findimg|activate`。
+
+### 修启动器冻结态进程递归
+
+`quick_check()` 把 `sys.executable` 当 Python 候选，冻结态下它是 `launcher.exe` 自己，
+于是 `subprocess.run([自己, '--version'])` 无限递归（实测 5 秒内 17 个进程）。
+冻结态不再把自己当候选。
+
+### 验证
+
+- 全量 **609 passed / 29 skipped**（v9.1.1 基线 593，新增 16 条协议 / 截断测试）
+- 新增 `tests/test_protocols.py` 16 条：四协议截断标记归一、四个 `iter_stream` 的
+  `done.finish_reason`、非流式解析、mock server 下四协议 × 流式 / 非流式 8 组端到端
+- 自检：沙箱行为级 27/27、TUI 视觉 17/17、打字机 20/20、菜单 21/21、协议统一 33/33、
+  真实端点 12/12、launcher 冻结态回归通过
+- `./dist/launcher.exe --setup` 正常进向导；根目录 `./launcher.exe --cli` 透传参数、无递归进程
+
+**未覆盖**：真实 conhost 长时间观感未逐帧验；`max` / `xhigh` / `ultra` 挡位未在真实端点跑过。
+
+### 版本号 9.1.1 → 9.2.0
+
+13 处：`constants.py`、`rich_tui.py`、`tui.py` ×3、`lsp_client.py`、`mcp_client.py`、
+`about.txt`、`launcher.bat` ×2、`README.md`、`README.en.md`、`tools/tui_visual_review.py`。
+`about.txt` 内部构建号 `20261213` → `20261220`。
+
+---
+
 ## v9.1.1 (2026-12-13) — 等待指示、真实流式、思考折叠
 
 三项体验修复，全部在 TUI（用户默认交互形态）侧，命令行模式行为不变。

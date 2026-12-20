@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul 2>&1
-title Lix CLI v9.1.1
+title Lix CLI v9.2.0
 
 echo.
 echo   ╔══════════════════════════════════════╗
-echo   ║   Lix CLI 启动器 v9.1.1       ║
+echo   ║   Lix CLI 启动器 v9.2.0       ║
 echo   ║   正在检测环境...                   ║
 echo   ╚══════════════════════════════════════╝
 echo.
