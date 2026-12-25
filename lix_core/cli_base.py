@@ -9,7 +9,7 @@ from .constants import (
     DEFAULT_MAX_HISTORY, CLAWLI_SERVER_AVAILABLE,
     UNIFIED_TOOL_MANAGER_AVAILABLE,
 )
-from .config import get_system_config, set_system_config, logger
+from .config import get_system_config, set_system_config, logger, headless_requested, data_dir
 from .verbose import vprint
 from .plugin_manager import LiuginManager
 from .process_protection import get_protection, enable_process_protection
@@ -36,15 +36,23 @@ class BaseAICLI:
         init(autoreset=True)
 
         # 初始化进程保护（单实例 + 优先级 + PPL保护 + 看门狗）
-        self.protection_results = enable_process_protection(
-            priority_level="above_normal",
-            watchdog=True,
-            restart_on_crash=False,
-        )
-        self._protection = get_protection()
+        # headless（--prompt / -p / --prompt-file / INSTRUCTION_FILE）下不启用：
+        # 单实例锁会让并发 trial 互相踢出，看门狗线程 + SIGTERM handler 也会干扰
+        # 退出码判定，评测/容器场景都不需要这些交互式保护。
+        if headless_requested():
+            self.protection_results = {}
+            self._protection = None
+        else:
+            self.protection_results = enable_process_protection(
+                priority_level="above_normal",
+                watchdog=True,
+                restart_on_crash=False,
+            )
+            self._protection = get_protection()
 
         # 确保插件管理器使用正确的路径
         project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        data_root = data_dir()
         liugins_dir = os.path.join(project_dir, "plugins")
         skills_dir = os.path.join(project_dir, "skills")
 
@@ -97,7 +105,7 @@ class BaseAICLI:
 
         # 会话历史按「工作目录」隔离（对齐 Claude Code：目录是主，历史是附庸）
         self.project_root = project_dir
-        self.chat_root = os.path.join(project_dir, "chat_history")
+        self.chat_root = os.path.join(data_root, "chat_history")
         os.makedirs(self.chat_root, exist_ok=True)
         self.workspace_manager = WorkspaceManager(os.path.join(self.chat_root, "projects"))
         self.active_workspace = {}
@@ -147,6 +155,10 @@ class BaseAICLI:
         self.tool_event_callback = None
         # 初始化用户ID（基于机器硬件动态生成）
         self.user_id = str(uuid.getnode())
+        # headless（--prompt / -p / INSTRUCTION_FILE）：一次性跑完退出
+        self.headless = False
+        # 单轮对话最大工具循环次数：默认不限（None）；--max-loops 可显式设上限
+        self.max_loops = None
 
     def _emit_tool_event(self, tool, args="", status="calling", result=""):
         """推送一条工具调用事件给外部通道（如 Lix Bridge）。无回调时零开销。"""

@@ -79,9 +79,15 @@ class UnifiedToolManager:
 
         n_liugin = sum(1 for p in self._protocol_map.values() if p == 'liugin')
         n_skill = sum(1 for p in self._protocol_map.values() if p == 'skill')
-        print(f"{Fore.GREEN}已加载 {len(self._tools)} 个工具{Style.RESET_ALL}"
-              f"{Fore.BLACK}{Style.BRIGHT} (Liugin {n_liugin} · Skill {n_skill}"
-              f"，--verbose 看明细){Style.RESET_ALL}")
+        try:
+            from lix_core.config import headless_requested as _headless
+            _quiet = _headless()
+        except Exception:
+            _quiet = False
+        if not _quiet:
+            print(f"{Fore.GREEN}已加载 {len(self._tools)} 个工具{Style.RESET_ALL}"
+                  f"{Fore.BLACK}{Style.BRIGHT} (Liugin {n_liugin} · Skill {n_skill}"
+                  f"，--verbose 看明细){Style.RESET_ALL}")
 
     def shutdown(self) -> None:
         """关闭管理器，清理所有插件实例"""

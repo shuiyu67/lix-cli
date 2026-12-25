@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import re
@@ -16,7 +17,7 @@ _NUDGE_DONE_RE = _re.compile(
 )
 
 from .constants import TEXTUAL_AVAILABLE, VERSION
-from .config import get_system_config, set_system_config, logger
+from .config import get_system_config, set_system_config, logger, headless_requested
 from .cli_base import BaseAICLI
 from .safety import get_safety, MODE_UNRESTRICTED, MODE_NORMAL, MODE_MANUAL
 from .cli_clawli import ClawliMixin
@@ -558,15 +559,30 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         liugin_prompts = self.get_liugin_usage_prompts()
         loop_count = 0
         current_input = user_input
-        max_loops = 20
+        # 默认不限轮次（None）：靠模型给出最终回答 / 取消 / 显式上限退出。
+        # 只有 --max-loops 显式给了正整数才封顶，且 <=0 视为不设上限。
+        try:
+            raw_max = getattr(self, 'max_loops', None)
+            max_loops = int(raw_max) if raw_max else None
+        except (TypeError, ValueError):
+            max_loops = None
+        if max_loops is not None and max_loops <= 0:
+            max_loops = None
         nudged = False      # 只催一次：模型"只说不做"时追一句让它真的调用
 
-        while loop_count < max_loops:
+        while max_loops is None or loop_count < max_loops:
             # TUI Esc 真取消：轮间检查取消事件（CLI 下 _tui_cancel 不存在，行为不变）
             if getattr(self, '_tui_cancel', None) is not None and self._tui_cancel.is_set():
                 self._output("⚡ 已取消")
                 break
             response = self._generate_response_with_animation(current_input, liugin_prompts=liugin_prompts)
+            # 模型调用失败（API 错误 / 协议错误 / 连接失败 / 取消）：不当普通回答继续解析，
+            # 记入历史后立即结束本轮，run_headless 据此判 exit 1
+            api_err = self._headless_error_text(response)
+            if api_err:
+                logger.error(f"模型返回错误: {api_err[:500]}")
+                self._record(api_err)
+                break
             if getattr(self, '_tui_cancel', None) is not None and self._tui_cancel.is_set():
                 self._output("⚡ 已取消（本轮输出已丢弃）")
                 break
@@ -607,6 +623,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 break
             break
         else:
+            # 仅在显式 --max-loops 触顶时走到这里
+            logger.warning(f"对话达到最大工具循环次数 ({max_loops})，已停止自动处理")
             self._output(f"AI 已达到最大循环次数 ({max_loops})，已停止自动处理")
             self.shared_conversation_history.append({
                 "role": "assistant",
@@ -854,17 +872,22 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 call_id = tc.get("id", "")
 
                 preview = json.dumps(arguments, ensure_ascii=False)
-                self._output(f"[green]  FC 调用: {tool_name}({preview[:60]})[/]")
+                # TUI 走 Rich 标记（[green]…[/]），CLI 直接 ANSI —— 非 TTY 下 colorama
+                # 会自动剥掉 ANSI，管道/评测日志里不会残留 [green] 这种字面量
+                if getattr(self, "tui_output_callback", None):
+                    self._output(f"[green]  FC 调用: {tool_name}({preview[:60]})[/]")
+                else:
+                    self._output(f"{Fore.GREEN}  FC 调用: {tool_name}({preview[:60]}){Style.RESET_ALL}")
 
                 # 通过插件管理器执行（结构化参数直通，不做字符串拼接）
                 _emit_evt = getattr(self, "_emit_tool_event", None)
                 if callable(_emit_evt):
                     _emit_evt(tool_name, preview, "calling")
                 result = self._execute_tool_by_name(tool_name, arguments)
+                is_err = self._is_tool_error(result)
+                if is_err:
+                    logger.warning(f"工具 {tool_name} 返回错误: {str(result)[:300]}")
                 if callable(_emit_evt):
-                    is_err = bool(result) and (str(result).startswith("操作被拒绝")
-                                               or str(result).startswith("未找到工具")
-                                               or str(result).startswith("工具执行错误"))
                     _emit_evt(tool_name, preview, "error" if is_err else "success", result)
 
                 # 记录工具结果到历史（官方 OpenAI tool 消息不含 name 字段）
@@ -883,8 +906,29 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             from .model_conn import TOOL_RESULT_PREFIX
             return f"{TOOL_RESULT_PREFIX}:\n" + "\n".join(results)
 
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as e:
+            # 不再静默吞掉：模型吐出的 _fc JSON 坏了要留痕，否则整轮会被当成普通文本
+            logger.warning(f"解析 FC 响应失败，按普通文本处理: {e}")
             return None
+
+    @staticmethod
+    def _is_tool_error(text) -> bool:
+        """工具回执是否是错误（用于事件推送与日志）。"""
+        s = str(text or "").lstrip()
+        if not s:
+            return False
+        for prefix in ("操作被拒绝", "未找到工具", "工具执行错误", "参数解析失败"):
+            if s.startswith(prefix):
+                return True
+        if s.startswith("工具 ") and "需要结构化参数(dict)" in s[:200]:
+            return True
+        if s.startswith("[") and "]" in s:
+            name = s[1:s.index("]")]
+            if name in ("缺少参数", "参数无效", "不支持的操作", "未找到", "文件不存在",
+                        "权限不足", "执行失败", "超时", "解码错误", "内部错误",
+                        "未实现") or name.startswith("未知("):
+                return True
+        return False
 
     def _execute_tool_by_name(self, tool_name: str, arguments=None) -> str:
         """根据名称执行工具（FC 调用路径）
@@ -1080,6 +1124,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                     fc_tools = self._build_fc_tools(current_input)
                     response_result[0] = self._call_engine_with_tools(current_input, system_prompt, fc_tools)
             except Exception as e:
+                logger.exception(f"AI 响应生成失败: {e}")
                 response_result[0] = f"AI 响应生成失败: {e}"
             finally:
                 response_ready.set()
@@ -1101,6 +1146,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 if is_tty:
                     print("\r" + " " * 80 + "\r", end="", flush=True)
                 print(f"\n{Fore.YELLOW}⚡ AI 请求已取消 (ESC){Style.RESET_ALL}")
+                logger.warning("AI 请求已取消 (ESC)")
                 return "[AI请求已取消]"
 
             # 响应正常返回：清除等待行，不做逐字流式打印。
@@ -1342,6 +1388,132 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         set_system_config('diff_popup_mode', bool(popup))
         label = '弹窗模式' if popup else '主终端内显示'
         print(f"{Fore.GREEN}  ✓ Diff 显示模式: {label}{Style.RESET_ALL}")
+
+    # ── Headless 一次性非交互入口（评测 / 容器 / CI）──
+
+    @staticmethod
+    def _headless_error_text(text: str) -> str:
+        """判定一段模型返回是否属于调用失败（而非正常回答）。
+
+        只看固定前缀 / 协议适配器的固定错误句式，不做模糊关键词匹配 ——
+        正常回答里也可能出现「错误」二字。
+
+        覆盖：
+          · openai_chat 内联路径：错误: / API 认证失败 / API 端点不存在 /
+            API 调用失败 / API 返回格式错误 / AI 响应生成失败 /
+            无法连接到 API 服务 / AI 请求已取消
+          · 协议适配器路径（protocols/*.describe_error）：
+            "<proto>: 认证失败（401）" / "端点不存在（404）" /
+            "模型或端点不存在（404）" / "限流或额度不足（429）" /
+            "API key 无效（400）" / "权限不足或未开通（403）" / "<proto>: HTTP <code> — …"
+          · ESC 取消：[AI请求已取消]
+        """
+        if not text:
+            return ""
+        head = text.lstrip()[:120]
+        for prefix in ("错误:", "错误：", "API 认证失败", "API 端点不存在",
+                       "API 调用失败", "API 返回格式错误", "AI 响应生成失败",
+                       "无法连接到 API 服务", "AI 请求已取消", "[AI请求已取消]"):
+            if head.startswith(prefix):
+                return text
+        # 协议适配器："{protocol}: 认证失败（401）…" 等
+        proto, sep, rest = head.partition(": ")
+        if sep and proto.strip() in ("openai_chat", "openai_responses", "anthropic", "google") and rest:
+            for marker in ("认证失败（", "端点不存在（", "模型或端点不存在（",
+                           "限流或额度不足（", "API key 无效（", "权限不足或未开通（",
+                           "HTTP "):
+                if rest.startswith(marker):
+                    return text
+        return ""
+
+    def run_headless(self, prompt: str, safe_mode: str = "normal",
+                     model: str | None = None, max_loops: int | None = None) -> int:
+        """一次性执行一条指令后退出，返回退出码（0=成功，1=失败）。
+
+        与 run()/run_tui() 的区别：不读 stdin（无 input()）、不启动看门狗、
+        不打印横幅与用户 ID，结果走 stdout，错误走 stderr。
+        """
+        import uuid
+        self.headless = True
+        self.user_id = str(uuid.getnode())
+        # 非交互环境不需要桌面通知（会在后台线程弹窗/调用 notify-send）
+        try:
+            get_notification_manager().set_enabled(False)
+        except Exception:
+            pass
+        if max_loops is not None:
+            try:
+                self.max_loops = int(max_loops)
+            except (TypeError, ValueError):
+                self.max_loops = None
+
+        # 安全模式：非交互环境必须显式指定 off 才放行写/执行类工具
+        safety = get_safety()
+        mode_map = {"off": MODE_UNRESTRICTED, "unrestricted": MODE_UNRESTRICTED,
+                    "normal": MODE_NORMAL, "on": MODE_NORMAL, "manual": MODE_MANUAL}
+        safety.set_mode(mode_map.get(str(safe_mode or "normal").lower(), MODE_NORMAL))
+
+        # 指定模型：优先按注册表名，其次按 model 字段值匹配
+        if model:
+            engine = self.current_engine
+            target = None
+            if engine is not None and hasattr(engine, "set_registry_model"):
+                try:
+                    from lix_core import model_registry
+                    models, _cur = model_registry.list_models()
+                    for m in models:
+                        if m.get("name") == model:
+                            target = m.get("name")
+                            break
+                    if target is None:
+                        for m in models:
+                            if m.get("model") == model:
+                                target = m.get("name")
+                                break
+                except Exception:
+                    target = None
+                if target and engine.set_registry_model(target):
+                    self.current_model = target
+                elif model in self.engines:
+                    self.switch_engine(model)
+                else:
+                    print(f"未找到模型: {model}", file=sys.stderr)
+                    return 1
+
+        if self.current_engine is None:
+            msg = "错误: 没有可用模型（请配置 LIX_* / OPENAI_* 环境变量或 config.json）"
+            logger.error(msg)
+            print(msg, file=sys.stderr)
+            return 1
+
+        logger.info(f"headless 开始: model={getattr(self.current_engine, 'model', '')!r} "
+                    f"safe_mode={safe_mode!r} prompt_chars={len(prompt or '')}")
+        try:
+            self.process_conversation(prompt)
+            self._autosave_session()
+            self._sync_current_plan()
+        except KeyboardInterrupt:
+            logger.warning("headless 被中断")
+            print("已中断", file=sys.stderr)
+            return 130
+        except Exception as e:
+            logger.exception(f"headless 执行失败: {e}")
+            print(f"执行失败: {e}", file=sys.stderr)
+            return 1
+
+        # 取最后一条 assistant 文本判定成败
+        last_text = ""
+        for msg in reversed(self.shared_conversation_history):
+            if isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("content"):
+                last_text = str(msg.get("content"))
+                break
+        err = self._headless_error_text(last_text)
+        if err:
+            logger.error(f"headless 失败: {err[:500]}")
+            print(err, file=sys.stderr)
+            return 1
+        logger.info("headless 完成: exit=0")
+        return 0
 
     def _handle_cli_command(self, user_input) -> bool:
         """CLI 内置命令分发（自 _run_cli_loop 拆出，行为等价）。
@@ -1866,18 +2038,58 @@ def main():
         except UnicodeEncodeError:
             print(line.encode('gbk', errors='ignore').decode('gbk'), flush=True)
 
-    # 完整开机动画（57 行 + 逐行 0.05s）默认不放，用 --logo 显式召唤
+    # ── 参数解析（headless / 评测 / 容器用；交互式启动不受影响）──
+    try:
+        opts = _parse_cli_args(sys.argv[1:])
+    except SystemExit:
+        # --safe 传了非法值 / --max-loops 非数字：argparse 已经打过错误信息
+        raise
+    prompt = opts.prompt
+    if not prompt and opts.prompt_file:
+        try:
+            with open(opts.prompt_file, 'r', encoding='utf-8') as f:
+                prompt = f.read()
+        except OSError as e:
+            print(f"无法读取 prompt 文件 {opts.prompt_file}: {e}", file=sys.stderr)
+            sys.exit(2)
+    if not prompt:
+        # Harbor / 评测环境通过 INSTRUCTION_FILE 传任务文本
+        instruction_file = os.environ.get("INSTRUCTION_FILE")
+        if instruction_file:
+            try:
+                with open(instruction_file, 'r', encoding='utf-8') as f:
+                    prompt = f.read()
+            except OSError as e:
+                print(f"无法读取 INSTRUCTION_FILE {instruction_file}: {e}", file=sys.stderr)
+                sys.exit(2)
+
+    headless = bool(prompt) or opts.headless or headless_requested()
+    if headless and not (prompt or "").strip():
+        print("错误: headless 模式需要指令文本（--prompt / --prompt-file / INSTRUCTION_FILE）",
+              file=sys.stderr)
+        sys.exit(2)
+
+    # 完整开机动画（57 行 + 逐行 0.05s）默认不放，用 --logo 显式召唤；headless 不打印横幅
     if '--logo' in sys.argv or '--banner' in sys.argv:
         for line in art_lines:
             _safe_print(line)
             time.sleep(0.05)
-    else:
+    elif not (headless or opts.quiet):
         _safe_print(f"\n{Fore.CYAN}  ▄▀▄  Lix CLI v{VERSION}{Style.RESET_ALL}")
         _safe_print(f"{Fore.CYAN}  ▀▄▀  {Style.RESET_ALL}"
                     f"{Fore.WHITE}AI 智能编程助手{Style.RESET_ALL}"
                     f"  {Fore.BLACK}{Style.BRIGHT}(--logo 看完整开机动画){Style.RESET_ALL}")
 
     cli = AICLI()
+    if headless:
+        # 一次性跑完即退出：不读 stdin、不进 TUI/CLI 循环、不弹 diff 询问
+        sys.exit(cli.run_headless(
+            prompt or "",
+            safe_mode=opts.safe or "normal",
+            model=opts.model,
+            max_loops=opts.max_loops,
+        ))
+
     # opencode 式默认 TUI；--cli / --no-tui 回退命令行模式
     if '--cli' in sys.argv or '--no-tui' in sys.argv:
         cli.run()
@@ -1886,3 +2098,21 @@ def main():
         # TUI 里 /cli 请求切换命令行时，接管进入 CLI 主循环
         if getattr(cli, '_switch_to_cli', False):
             cli.run()
+
+
+def _parse_cli_args(argv):
+    """解析 headless 相关参数；不认识的参数原样忽略（兼容 --verbose 等历史开关）。"""
+    import argparse
+    parser = argparse.ArgumentParser(prog="lix", add_help=False)
+    parser.add_argument("-p", "--prompt", default=None, help="一次性执行的任务文本")
+    parser.add_argument("--prompt-file", default=None, help="从文件读任务文本")
+    parser.add_argument("--safe", "--permission-mode", dest="safe", default=None,
+                        choices=("off", "unrestricted", "normal", "on", "manual"),
+                        help="安全模式：off/normal/manual")
+    parser.add_argument("--model", default=None, help="指定模型（注册表名称或 model 字段）")
+    parser.add_argument("--max-loops", dest="max_loops", type=int, default=None,
+                        help="单轮最大工具循环次数（默认不限；<=0 也表示不限）")
+    parser.add_argument("--headless", action="store_true", help="强制 headless 模式")
+    parser.add_argument("-q", "--quiet", action="store_true", help="不打印启动横幅")
+    opts, _unknown = parser.parse_known_args(argv)
+    return opts

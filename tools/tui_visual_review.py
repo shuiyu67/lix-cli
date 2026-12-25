@@ -1,8 +1,16 @@
 # -*- coding: utf-8 -*-
 """视觉审查：解剖 TUI 截图 SVG → 字符网格 + 色板对照 + opencode 规格清单逐项 PASS/FAIL"""
+import os
 import re
 import sys
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:
+    from lix_core.constants import VERSION as _LIX_VERSION
+except Exception:
+    _LIX_VERSION = "9.4.0"
+_VERSION_TAG = f"v{_LIX_VERSION}"
 
 CW, LH = 12.2, 24.4  # 字符宽 / 行高（rich SVG 导出常量）
 X0, Y0 = 8.0, 20.0   # 首字符基线
@@ -101,7 +109,7 @@ def main():
     print("[Home 屏]")
     fails += not check("像素 logo 双色调(█ 块，#6e6e6e 上段 + #f0f0f0 下段)",
                        fg_h.get("#6e6e6e", 0) > 30 and fg_h.get("#f0f0f0", 0) > 30 and any("█" in r for r in rows_h))
-    fails += not check("品牌/版本 tagline", "Lix" in t_h and "v9.3.0" in t_h)
+    fails += not check("品牌/版本 tagline", "Lix" in t_h and _VERSION_TAG in t_h)
     fails += not check("键帽提示行(键亮/标签暗: ctrl+t/tab/ctrl+p)",
                        "ctrl+t" in t_h and "tab" in t_h and "ctrl+p" in t_h and fg_h.get("#d4d4d4", 0) > 0)
     fails += not check("橙色 ● Tip 行", "Tip" in t_h and fg_h.get("#d98d5f", 0) > 3)

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.3.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.4.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
   <img src="https://img.shields.io/badge/tests-627%20passed-brightgreen" alt="tests">
@@ -38,6 +38,25 @@ cd lix-cli
 pip install -r requirements.txt
 python ai_cli.py
 ```
+
+### Headless mode (evaluation / containers / CI)
+
+For non-interactive runs there is a one-shot entry that never reads stdin and never enters the TUI loop:
+
+```bash
+export LIX_BASE_URL=http://127.0.0.1:4011/v1   # or OPENAI_BASE_URL
+export LIX_API_KEY=sk-...                      # or OPENAI_API_KEY
+export LIX_MODEL=kimi-k3                       # or OPENAI_MODEL
+python ai_cli.py --prompt "fix the failing test" --safe off --quiet
+```
+
+- `--prompt/-p` or `--prompt-file`, or the `INSTRUCTION_FILE` env var (Harbor's convention)
+- `--safe off|normal|manual` — `normal` (default) asks before writes/commands and fails closed without a TTY; pass `--safe off` to let tools run unattended
+- `--model` overrides the model, `--max-loops N` optionally caps the tool-call loop (unlimited by default; `<= 0` means unlimited), `--quiet` hides the banner
+- Exit code: 0 = success, 1 = API/config failure (401/404/429/5xx, connection error, missing base_url, protocol adapter errors, ESC cancel), 130 = interrupted
+- Log file: `LIX_DATA_DIR/lix_cli.log` (override with `LIX_LOG_FILE`); in headless mode logs stay off stderr and only the error itself is printed
+- Extra env: `LIX_DATA_DIR`, `LIX_CONFIG_FILE`, `LIX_LOG_FILE`, `LIX_MAX_INPUT`, `LIX_MAX_OUTPUT`, `LIX_THINKING_EFFORT`, `LIX_PROTOCOL`
+- Minimal dependency set for Linux/containers: `pip install -r requirements-core.txt`
 
 ##  AI Engines
 

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.3.0-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.4.0-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
   <img src="https://img.shields.io/badge/tests-627%20passed-brightgreen" alt="tests">
@@ -241,14 +241,51 @@ memory_plugin chat_search 图像生成
 
 ## 运行模式
 
-TUI 是主入口，启动即进；CLI 保留为备用入口，适合脚本化/最小依赖场景。
+TUI 是主入口，启动即进；CLI 保留为备用入口，适合脚本化/最小依赖场景；headless 给评测 / 容器 / CI 用。
 
 ```bash
 python ai_cli.py           # TUI（默认）
 python ai_cli.py --cli     # CLI 备用入口
 ```
 
-两者能力一致，差异只有一处：**TUI 流式逐字输出，CLI 一次性输出**。
+TUI 与 CLI 能力一致，差异只有一处：**TUI 流式逐字输出，CLI 一次性输出**。
+
+### Headless 一次性执行（评测 / 容器 / CI）
+
+```bash
+# 直接给指令，跑完退出（退出码 0=成功，1=模型调用失败，130=中断）
+python ai_cli.py --prompt "把 src 里的 print 改成 logging" --safe off
+
+# 从文件读指令；不传 --prompt 时也认环境变量 INSTRUCTION_FILE（Harbor / 评测注入）
+python ai_cli.py --prompt-file task.txt --safe off
+
+# 指定模型 / 可选单轮工具循环上限 / 不打印任何提示
+python ai_cli.py -p "解释 README" --model gpt4o --max-loops 40 --quiet
+```
+
+- `--safe {off,normal,manual}`：非交互环境没有 TTY，需要人工确认的写/执行类工具会被安全层直接拒绝；
+  评测里要真改文件必须显式 `--safe off`（无限制模式）。
+- 工具循环**默认不限轮次**（模型给出最终回答即结束）；`--max-loops N` 只是可选安全阀，
+  `<= 0` 或不传都表示不限。
+- 模型调用失败（401 / 404 / 429 / 5xx、连接失败、`base_url` 缺失、协议适配器报错、ESC 取消）
+  会中止本轮并把错误写到 stderr，退出码 1；工具自身失败（参数错 / 被安全层拒绝）只记日志并回执给模型。
+- 日志写 `LIX_DATA_DIR/lix_cli.log`（可用 `LIX_LOG_FILE` 覆盖；交互模式默认工程根目录），
+  TUI 的 `/log` 显示同一路径；headless 下日志不再上屏，stderr 只留错误原文。
+- 模型可以完全不走 `config.json`，由环境变量注入（Harbor 的 `OPENAI_BASE_URL/OPENAI_API_KEY` 直接可用）：
+
+```bash
+export LIX_BASE_URL=http://127.0.0.1:4011/v1   # 或 OPENAI_BASE_URL
+export LIX_API_KEY=sk-xxx                      # 或 OPENAI_API_KEY
+export LIX_MODEL=<模型别名>                     # 或 OPENAI_MODEL
+export LIX_DATA_DIR=/tmp/lix-data               # 可选：数据目录（工程目录只读时自动回退到临时目录）
+export LIX_CONFIG_FILE=/tmp/lix-config.json     # 可选：配置文件路径（不存在也能跑）
+export LIX_LOG_FILE=/tmp/lix-data/lix_cli.log   # 可选：日志文件路径
+```
+
+- headless 下自动关闭：进程保护（单实例锁 / 看门狗 / SIGTERM handler）、桌面通知、启动横幅与工具加载提示；
+  stdout 只留模型回答（无用户 ID 装饰、无展示层截断），错误走 stderr。
+- Linux / macOS / 容器只需核心依赖：`pip install -r requirements-core.txt`
+  （不含 `pywin32 / mss / pyautogui / pygame / opencv-python / Pillow / numpy / ascii-magic`）。
 
 ## 项目结构
 

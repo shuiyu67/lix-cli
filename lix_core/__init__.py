@@ -4,6 +4,12 @@ lix_core - Lix CLI 核心模块
 从 ai_cli.py 拆分优化的模块化架构。
 """
 
+import warnings as _warnings
+
+# 本机 requests 与 urllib3 版本不匹配时，import requests 会往 stderr 打
+# RequestsDependencyWarning；不影响功能，但会混进评测/管道的 stderr，统一静音。
+_warnings.filterwarnings("ignore", message=r".*doesn't match a supported version.*")
+
 from .constants import *
 from .sandbox import *
 from .config import *

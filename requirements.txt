@@ -1,18 +1,23 @@
 # Lix CLI 依赖（人工维护清单；launcher 只读不覆写）
 # 包名 = pip 安装名（import 名不同的已在括号标注）
+#
+# 只装核心（Linux / macOS / 容器 / 评测环境）：pip install -r requirements-core.txt
+# 桌面交互环境（Windows，含 /gui 桌面控制）：用本文件
 
 colorama
 requests
 openai
 ollama
 jedi                 # py_detect L2 语义验证后端 / 自研本地 LSP
+textual              # TUI（不可用时自动回退 rich 面板）
+rich
+websockets           # Lix Bridge WebSocket 服务端（/remote bridge）
+pyyaml               # workflow 插件 / code_editor 的 YAML 语法检查
 Pillow               # import PIL
 opencv-python        # import cv2（仅视频播放功能）
 numpy
 ascii-magic          # import ascii_magic（可选，图像转字符画）
 pygame               # 任务提示音（lix_core/notify_sound）
-textual              # TUI（不可用时自动回退 rich 面板）
-rich
 pywin32              # /gui 桌面控制（import win32api / win32gui / win32clipboard）
 mss                  # /gui 截图与显示器信息
 pyautogui            # /gui 鼠标键盘操作

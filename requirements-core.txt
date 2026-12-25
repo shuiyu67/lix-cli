@@ -1,0 +1,11 @@
+# Lix CLI 核心依赖（Linux / macOS / 容器 / 评测环境用：无桌面 / Windows 专属包）
+# 安装：pip install -r requirements-core.txt
+
+colorama
+requests
+openai
+jedi                 # py_detect L2 语义验证后端 / 自研本地 LSP
+textual              # TUI（不可用时自动回退 rich 面板）
+rich
+websockets           # Lix Bridge WebSocket 服务端（/remote bridge）
+pyyaml               # workflow 插件 / code_editor 的 YAML 语法检查

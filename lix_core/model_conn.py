@@ -411,12 +411,20 @@ class ModelConnection:
 
     # ── 主调用 ──
 
+    def _fail(self, message, level="error"):
+        """记一条失败日志并原样返回错误文案（供上层判定 exit code）。"""
+        try:
+            getattr(logger, level)(f"模型调用失败[{self.name}/{self.model}]: {message[:500]}")
+        except Exception:
+            pass
+        return message
+
     def generate_response(self, user_input, tool_results=None, system_prompt=None, tools=None):
         """生成 AI 响应（OpenAI chat.completions 格式，含 FC 与降级重试）"""
         self._speed_reset()
         try:
             if not self.base_url:
-                return "错误: 模型的 base_url 未配置，请用 /model add 添加模型"
+                return self._fail("错误: 模型的 base_url 未配置，请用 /model add 添加模型")
 
             if tool_results:
                 tool_result_text = f"工具执行结果: {normalize_tool_text(tool_results)}"
@@ -503,11 +511,11 @@ class ModelConnection:
                         self._speed_calibrate(usage.get("completion_tokens"))
                     return ai_response or ""
                 else:
-                    return f"API 返回格式错误: {response_data}"
+                    return self._fail(f"API 返回格式错误: {response_data}")
             elif response.status_code == 401:
-                return "API 认证失败，请检查 api_key 是否正确"
+                return self._fail("API 认证失败，请检查 api_key 是否正确")
             elif response.status_code == 404:
-                return f"API 端点不存在，请检查 base_url 是否正确: {api_url}"
+                return self._fail(f"API 端点不存在，请检查 base_url 是否正确: {api_url}")
             elif response.status_code == 400:
                 # 工具定义可能不兼容，降级为无工具重试
                 if body.get("tools") and "tools" in str(response.text).lower():
@@ -521,7 +529,7 @@ class ModelConnection:
                         if "choices" in rd and rd["choices"]:
                             ai_response = rd["choices"][0].get("message", {}).get("content", "")
                             return ai_response.encode("utf-8", "replace").decode("utf-8") if ai_response else ""
-                return self._friendly_error(response.status_code, response)
+                return self._fail(self._friendly_error(response.status_code, response))
             else:
                 # 500 等错误：部分服务不支持 FC 工具会直接报 Invalid Params —— 去 tools 重试一次
                 lower = str(response.text).lower()
@@ -543,12 +551,12 @@ class ModelConnection:
                             ai_response = rd["choices"][0].get("message", {}).get("content", "")
                             ai_response = self._process_thinking_content(ai_response)
                             return ai_response.encode("utf-8", "replace").decode("utf-8") if ai_response else ""
-                return self._friendly_error(response.status_code, response)
+                return self._fail(self._friendly_error(response.status_code, response))
 
         except requests.exceptions.ConnectionError:
-            return f"无法连接到 API 服务: {self.base_url}，请检查服务是否运行"
+            return self._fail(f"无法连接到 API 服务: {self.base_url}，请检查服务是否运行")
         except Exception as e:
-            return f"API 调用失败: {str(e)}"
+            return self._fail(f"API 调用失败: {str(e)}")
 
     def chat_completions(self, messages, tools=None, stream=False):
         """OpenAI 兼容代理用的直通口：messages 原样转发，流式原样透传 SSE 事件。"""
@@ -628,7 +636,7 @@ class ModelConnection:
         try:
             from lix_core.protocols import get_adapter
         except Exception as e:
-            return f"API 调用失败: 协议适配层不可用（{e}）"
+            return self._fail(f"API 调用失败: 协议适配层不可用（{e}）")
 
         adapter = get_adapter(getattr(self, "protocol", "openai_chat"))
         thinking = self._thinking_payload()
@@ -649,12 +657,12 @@ class ModelConnection:
                                       thinking=thinking)
             resp = requests.post(url, json=body, headers=headers, timeout=None)
             if resp.status_code != 200:
-                return adapter.describe_error(resp.status_code, resp.text)
+                return self._fail(adapter.describe_error(resp.status_code, resp.text))
             data = resp.json()
         except requests.exceptions.ConnectionError:
-            return f"无法连接到 API 服务: {self.base_url}，请检查服务是否运行"
+            return self._fail(f"无法连接到 API 服务: {self.base_url}，请检查服务是否运行")
         except Exception as e:
-            return f"API 调用失败: {str(e)}"
+            return self._fail(f"API 调用失败: {str(e)}")
 
         return self._wrap_protocol_result(adapter.parse_response(data))
 

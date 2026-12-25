@@ -574,7 +574,7 @@ class SafetyLayer:
             target = f"{tool_name}({detail})" if detail else tool_name
             return False, (
                 f"需要人工确认，但当前不是交互终端（无 TTY）: {target}。"
-                f"解决办法：改用 /mode unrestricted（无限制），"
+                f"解决办法：改用 /safe off（无限制模式 unrestricted），"
                 f"或在 config.json 的 permissions.allow 里加规则（如 \"{tool_name}\"）。"
             )
 
@@ -611,7 +611,7 @@ class SafetyLayer:
         except (KeyboardInterrupt, EOFError):
             print()
             self.last_reason = f"{tool_name}: 确认输入被中断"
-            return False, "确认被中断（未执行）；非交互场景请用 /mode unrestricted"
+            return False, "确认被中断（未执行）；非交互场景请用 /safe off（unrestricted）"
 
         if choice in ('a', 'all', '总是', 'always'):
             with self._lock:

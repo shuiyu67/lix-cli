@@ -538,12 +538,13 @@ class LocalServer:
                 "content": full_content
             })
             
-            max_loops = 10
+            # 与主对话循环一致：默认不限轮次，仅当 cli.max_loops 显式设了正整数才封顶
+            max_loops = getattr(self.cli, 'max_loops', None)
             loop_count = 0
             current_input = full_content
             final_response = ""
             
-            while loop_count < max_loops:
+            while max_loops is None or loop_count < max_loops:
                 loop_count += 1
                 
                 system_prompt = self.cli._build_system_prompt(
@@ -843,11 +844,11 @@ class ProxyClient:
                 "content": full_content
             })
             
-            max_loops = 10
+            max_loops = getattr(self.cli, 'max_loops', None)
             loop_count = 0
             current_input = full_content
             
-            while loop_count < max_loops:
+            while max_loops is None or loop_count < max_loops:
                 loop_count += 1
                 
                 system_prompt = self.cli._build_system_prompt(

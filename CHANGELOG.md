@@ -4,6 +4,94 @@
 
 ---
 
+## v9.4.0 (2026-12-24) — Headless 非交互入口 + Linux / 容器兼容
+
+为 FrontierHarness Eval（Harbor + Runta）这类评测环境补齐「一次性跑完即退出」的能力：
+不读 stdin、不进 TUI/CLI 循环、不依赖交互终端，只靠环境变量注入模型即可运行。
+
+### Headless 入口
+
+- **`main()` 参数解析**：`--prompt/-p`、`--prompt-file`、`--safe/--permission-mode {off,normal,manual}`、
+  `--model`、`--max-loops`、`--headless`、`--quiet`；不传 `--prompt` 时自动读环境变量
+  `INSTRUCTION_FILE`（Harbor `CommandAgent` 的注入方式）
+- **`AICLI.run_headless()`**：设安全模式 → 可选切模型（注册表名或 `model` 字段值都认）→
+  `process_conversation()` → 会话落盘；**退出码 0 / 1 / 130**，模型调用失败（401、端点不存在、
+  连接失败、base_url 缺失等）走 stderr 并返回 1
+- headless 下自动关闭：进程保护（单实例锁会让并发 trial 互踢；看门狗线程 + SIGTERM handler 会干扰退出码）、
+  桌面通知、启动横幅、工具加载提示；`_display_response` 纯文本直出（无 `[用户ID: …]`、无展示层截断）
+- FC 工具调用提示行按输出通道分流：TUI 走 Rich 标记，CLI 走 ANSI（非 TTY 下 colorama 自动剥离，
+  管道/评测日志里不再出现字面量 `[green]`）
+
+### 模型配置环境变量注入
+
+- **`config.env_model_entry()`**：`LIX_BASE_URL > OPENAI_BASE_URL > LIX_API_BASE`、
+  `LIX_MODEL > OPENAI_MODEL`、`LIX_API_KEY > OPENAI_API_KEY`，外加
+  `LIX_MAX_INPUT / LIX_MAX_OUTPUT / LIX_THINKING_EFFORT / LIX_PROTOCOL / LIX_MODEL_NAME`
+- `model_registry.list_models()`：`config.json` 里没有任何模型时回退到环境变量拼出的隐式模型
+- `config.load_config()/save_config()` 动态读 `LIX_CONFIG_FILE`；`add_model()` 在完全空白配置下
+  不再造 `base_url` 为空的幽灵条目，首条模型自动成为 current
+- 安全层非 TTY 提示文案 `/mode unrestricted` 改为真实存在的 `/safe off`（保留 `unrestricted` 字样）
+
+### Linux / 容器兼容
+
+- 新增 **`requirements-core.txt`**（colorama / requests / openai / jedi / textual / rich / websockets / pyyaml），
+  `requirements.txt` 补上此前漏掉的 `websockets`、`pyyaml`
+- **`LIX_DATA_DIR`**：chat_history / memory / MEMORY.md / agents / `.fc_support.json` 的根目录；
+  工程目录只读时自动回退到系统临时目录（`data_dir()`）
+- 日志文件：`LIX_LOG_FILE` 可指定；默认写 `LIX_DATA_DIR/lix_cli.log`（工程目录只读时 `data_dir()` 自动回退临时目录），打开失败退回只上控制台，不再因 cwd 只读而崩
+- 验证：屏蔽 `win32* / msvcrt / winsound / cv2 / PIL / pygame / mss / pyautogui / numpy` 等
+  桌面与 Windows 专属包后，`AICLI()` 仍能正常构造并加载 24 个工具
+
+### 工具循环与错误处理
+
+- **去除 20 轮上限**：`process_conversation` 的 `max_loops` 默认改为 `None`（不限轮次，模型给出
+  最终回答即结束）；`--max-loops N` 保留为可选安全阀（`<= 0` 也表示不限），触顶时才输出
+  「已达到最大处理次数」并记 `WARNING` 日志。`websocket_server.py` 两处 clawli 循环同步改为
+  读 `cli.max_loops`（默认不限），不再硬编码 10 轮
+- **模型返回错误处理**：`process_conversation` 每轮先判定模型返回是否为错误（`_headless_error_text`），
+  命中即记入历史、写 `ERROR` 日志并结束本轮，不再把错误文案当普通回答继续解析/催办；
+  `_headless_error_text` 补齐协议适配器 `describe_error` 文案（`anthropic: 认证失败（401）`、
+  `端点不存在（404）`、`限流或额度不足（429）`、`API key 无效（400）`、`权限不足或未开通（403）`、
+  `<proto>: HTTP <code> — …`）与 `[AI请求已取消]`；`generate_response` / `_generate_by_protocol`
+  所有失败路径统一走 `_fail()` 记 `ERROR` 日志；`_handle_fc_response` 解析失败不再静默吞掉
+  （`WARNING` 日志）；工具失败判定抽成 `_is_tool_error()`（覆盖 `[内部错误]` 等 ToolResult 前缀），
+  工具失败只记日志、不影响退出码
+- **修复日志**：
+  - 日志路径统一由 `config.log_file_path()` 决定：`LIX_LOG_FILE` > `LIX_DATA_DIR/lix_cli.log`
+    （不再写共享的 `/tmp/lix_cli.log`，256 并发 trial 各写各的）；TUI `/log` 命令改用同一路径
+  - `_setup_logging()` 显式把文件 handler 挂到 root logger（不依赖 `logging.basicConfig`——
+    root 已有 handler 时它是 no-op，文件 handler 会静默挂不上）；支持重复调用（重载时摘掉旧 handler）
+  - headless 下不挂控制台 handler：stderr 只留错误原文，全量日志走文件
+  - 噪声 logger 补充 `websockets` / `websocket` / `comtypes` / `textual`；`lix_core/__init__.py`
+    静音 `RequestsDependencyWarning`（urllib3 版本不匹配时混进 stderr）
+  - `run_headless` 关键节点（开始 / 模型错误 / 失败 / 完成 / 异常）写日志，错误路径不再产出 0 字节日志文件
+- `deploy/frontierharness/lix-agent.json` 的 `run` 显式设 `LIX_LOG_FILE=$STATE/lix-data/lix_cli.log`
+
+### 测试
+
+- 新增 `tests/test_headless.py` 16 例：参数解析、env 模型注入（LIX_* 与 OPENAI_*）、
+  假 OpenAI 端点端到端（FC 工具调用 → 安全层执行 → 收尾文本 → 退出码）、
+  非 TTY normal 拦写 / off 放行、401 与空配置退出码、`--model` 覆盖、错误文本判定
+  （含协议适配器文案 / ESC 取消 / 正常回答不误判）、默认不限轮次（25 轮工具调用跑通）、
+  显式 `--max-loops 3` 仍封顶、anthropic 401 退出码 1、`_is_tool_error` 判定、日志路径与落盘
+- 新增 `tests/_e2e_headless_runner.py`：真子进程 + `stdin=DEVNULL` 模拟 Harbor 调用，
+  覆盖 `--prompt`、`INSTRUCTION_FILE`、normal 拒写、端点不可达四场景
+- 全量 **643 passed / 29 skipped**（上一版 627 passed）
+
+### 部署包（deploy/frontierharness/）
+
+- `build_lix_package.py`：打 Linux 评测包 `jobs/lix-cli-9.4.0.tar.gz`（源码 + 插件 + 技能 +
+  资源 + `requirements-core.txt`，不打 tests/config.json/运行时数据），并校验 `lix-agent.json`
+  的版本号与 uploads 一致
+- `merge_into_suite.py`：把 `lix-agent.json` 合并进上游 `suites/baseten-eval.json` 的
+  `agents[]`（幂等，`--check` 只校验；不依赖上游文本替换格式）
+- `lix-agent.json`：`CommandAgent` 条目——install 装 python3/pip、解包 `/opt/lix`、
+  `pip install --target /opt/lix/vendor`，run 注入 `LIX_HEADLESS=1` / `LIX_DATA_DIR` /
+  `LIX_CONFIG_FILE` 后 `lix --safe off --quiet`（任务文本走 `$INSTRUCTION_FILE`）
+- `README.md`：远端 Harbor / Runta 安装、登录、dry-run 冒烟、正式跑命令与注意事项
+
+---
+
 ## v9.3.0 (2026-12-20) — Lix Bridge：Operit2 手机端桥接
 
 给 Operit2（手机端）做了一条专用 WebSocket 通道 `Lix Bridge`，手机发消息让电脑上的

@@ -9,7 +9,7 @@
   连接  ws://<pc-ip>:<port>/
 
   1) 客户端 → {"type":"auth","token":"<token>"}
-     服务端 → {"type":"auth_ok","version":"9.3.0","busy":false}
+     服务端 → {"type":"auth_ok","version":"9.4.0","busy":false}
      或     → {"type":"auth_failed","message":"..."} 然后关闭连接
 
   2) 客户端 → {"id":"r1","type":"message","content":"...","files":[{"filename":"a.txt","data":"<base64>","text":"说明"}]}

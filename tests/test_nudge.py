@@ -68,6 +68,8 @@ for _name in ("process_conversation", "_parse_mixed_response", "_extract_last_ac
               "_dispatch_dict_primary", "_dispatch_dict_fallback", "_process_code_blocks",
               "process_thinking_response", "_process_content_with_thinking"):
     setattr(_Stub, _name, getattr(cli_core.AICLI, _name))
+# staticmethod 不能直接 setattr 到类上（会变成普通函数把 self 当 text），要包一层
+setattr(_Stub, "_headless_error_text", staticmethod(cli_core.AICLI._headless_error_text))
 _Stub._NUDGE_VERBS = cli_core.AICLI._NUDGE_VERBS
 _Stub._DONE_WORDS = cli_core.AICLI._DONE_WORDS
 _Stub._PLAN_MARKERS = cli_core.AICLI._PLAN_MARKERS

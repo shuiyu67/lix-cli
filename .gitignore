@@ -80,3 +80,6 @@ integrations/operit2_lix_bridge/types/
 
 # 本地发布暂存（打 Release 时用，不入库）
 release_artifacts/
+
+# ── FrontierHarness 部署包（由 deploy/frontierharness/build_lix_package.py 生成）──
+deploy/frontierharness/jobs/

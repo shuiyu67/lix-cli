@@ -2384,7 +2384,7 @@ if TEXTUAL_AVAILABLE:
                 "",
                 "  ╔══════════════════════════════════════════════╗",
                 "  ║                                              ║",
-                "  ║    Lix CLI v9.3.0                        ║",
+                "  ║    Lix CLI v9.4.0                        ║",
                 "  ║    智能编程助手 · opencode 风格               ║",
                 "  ║                                              ║",
                 "  ╚══════════════════════════════════════════════╝",
@@ -2423,7 +2423,7 @@ if TEXTUAL_AVAILABLE:
             scroll = self.query_one("#chat-scroll")
             lines = [
                 ("", "msg-dim"),
-                ("  ◆ Lix CLI v9.3.0", "msg-welcome"),
+                ("  ◆ Lix CLI v9.4.0", "msg-welcome"),
                 ("", "msg-dim"),
                 ("   代码编辑 · 代码搜索 · Git 集成 · 多引擎", "msg-system"),
                 ("   输入 /help 查看命令 | /model 切换引擎", "msg-system"),
@@ -2591,7 +2591,7 @@ if TEXTUAL_AVAILABLE:
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
             workspace = os.path.basename(self.bridge.cwd())
             hdr.update(
-                f" ◆ Lix CLI v9.3.0 │ {workspace} │ {engine}{plan_tag}"
+                f" ◆ Lix CLI v9.4.0 │ {workspace} │ {engine}{plan_tag}"
             )
 
         def _update_status(self, text: str):
@@ -4894,8 +4894,13 @@ if TEXTUAL_AVAILABLE:
 
         def _log_cmd(self):
             import os as _os
-            p = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                              "lix_cli.log")
+            try:
+                from .config import log_file_path
+                p = log_file_path()
+            except Exception:
+                p = _os.environ.get("LIX_LOG_FILE") or _os.path.join(
+                    _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                    "lix_cli.log")
             exists = _os.path.exists(p)
             size = f"{_os.path.getsize(p) / 1024:.0f} KB" if exists else "-"
             self._add_renderable(self._card("日志", [

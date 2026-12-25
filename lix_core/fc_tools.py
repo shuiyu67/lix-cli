@@ -278,9 +278,16 @@ def _get_builtin_tools() -> List[Dict]:
 #  这件事记下来，后续请求直接跳过 tools，避免每次冷启动都白撞一次 500。
 # ══════════════════════════════════════════════════════════════════
 
-_FC_CACHE_FILE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".fc_support.json"
-)
+def _default_cache_path() -> str:
+    try:
+        from lix_core.config import data_dir
+        return os.path.join(data_dir(), ".fc_support.json")
+    except Exception:
+        return os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".fc_support.json")
+
+
+_FC_CACHE_FILE = _default_cache_path()
 _fc_cache = None
 _fc_lock = threading.Lock()
 

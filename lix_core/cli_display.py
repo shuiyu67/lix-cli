@@ -70,6 +70,11 @@ class DisplayMixin:
         if self.tui_output_callback and getattr(self, "_stream_echoed", False):
             self._output(f"   {user_id_display}")
             return
+        # headless（评测 / 容器 / CI）：纯文本直出，不截断、不带装饰前缀与用户ID
+        if getattr(self, "headless", False):
+            print(content)
+            print()
+            return
         # 仅展示截断：存储用的 shared_conversation_history 仍是完整内容
         content = self._truncate_for_display(content)
         response_lines = content.split('\n')

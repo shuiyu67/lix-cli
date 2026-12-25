@@ -269,6 +269,8 @@ def list_models(cfg=None):
     """返回 (models:list[dict], current:str|None)。
 
     无 models 列表时返回单条隐式模型（由扁平 api_key/base_url/model 构成）。
+    config.json 里没有任何模型、但环境变量给了模型配置（LIX_* / OPENAI_*）时，
+    用环境变量拼一条隐式模型 —— 评测容器只靠 env 就能跑。
     """
     cfg = cfg or _load()
     block = _openai_block(cfg)
@@ -281,6 +283,14 @@ def list_models(cfg=None):
             "api_key": block.get("api_key", ""),
             "model": block.get("model", ""),
         }
+        if not (implicit["base_url"] or implicit["api_key"] or implicit["model"]):
+            try:
+                from lix_core.config import env_model_entry
+                env_entry = env_model_entry()
+            except Exception:
+                env_entry = None
+            if env_entry:
+                return [with_defaults(env_entry)], env_entry["name"]
         return [with_defaults(implicit)], (block.get("current") or m)
     current = block.get("current") or (models[0]["name"] if models else None)
     return [with_defaults(m) for m in models], current
@@ -355,22 +365,31 @@ def add_model(entry):
     block = _openai_block(cfg)
     models = block.get("models")
     if not models:
-        old_name = block.get("model") or "default"
-        models = [{
-            "name": old_name,
-            "base_url": block.get("base_url", ""),
-            "api_key": block.get("api_key", ""),
-            "model": block.get("model", ""),
-        }]
-        block["models"] = models
-        if not block.get("current"):
-            block["current"] = old_name
+        # 扁平配置里有真实模型才迁移成隐式模型；完全空白（env-only 启动）时
+        # 不造一条 base_url 为空的幽灵条目，直接把新模型设为第一条。
+        has_flat = any(block.get(k) for k in ("base_url", "api_key", "model"))
+        if has_flat:
+            old_name = block.get("model") or "default"
+            models = [{
+                "name": old_name,
+                "base_url": block.get("base_url", ""),
+                "api_key": block.get("api_key", ""),
+                "model": block.get("model", ""),
+            }]
+            block["models"] = models
+            if not block.get("current"):
+                block["current"] = old_name
+        else:
+            models = []
+            block["models"] = models
     for m in models:
         if m.get("name") == name:
             m.update(entry)
             _persist(cfg)
             return name
     models.append(dict(entry))
+    if not block.get("current"):
+        block["current"] = name
     _persist(cfg)
     return name
 

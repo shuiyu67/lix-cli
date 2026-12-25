@@ -1,0 +1,32 @@
+{
+  "import_path": "adapters.command_agent:CommandAgent",
+  "env": {
+    "LIX_MODEL": "{alias}",
+    "LIX_MAX_INPUT": "1048576",
+    "LIX_MAX_OUTPUT": "131072"
+  },
+  "kwargs": {
+    "harness": "lix",
+    "version": "9.4.0",
+    "uploads": {
+      "jobs/lix-cli-9.4.0.tar.gz": "/tmp/lix-cli.tar.gz"
+    },
+    "install": [
+      "export DEBIAN_FRONTEND=noninteractive",
+      "if ! command -v python3 >/dev/null 2>&1; then if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y python3 python3-pip; else apk add --no-cache python3 py3-pip; fi; fi",
+      "python3 -m pip --version >/dev/null 2>&1 || { if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y python3-pip || true; fi; }",
+      "if ! python3 -m pip --version >/dev/null 2>&1; then curl -fsSL https://bootstrap.pypa.io/get-pip.py | python3 -; fi",
+      "rm -rf /opt/lix && mkdir -p /opt/lix",
+      "tar -xzf /tmp/lix-cli.tar.gz -C /opt/lix --strip-components=1",
+      "python3 -m pip install --no-cache-dir --disable-pip-version-check --target /opt/lix/vendor -r /opt/lix/requirements-core.txt || python3 -m pip install --no-cache-dir --disable-pip-version-check --break-system-packages --target /opt/lix/vendor -r /opt/lix/requirements-core.txt",
+      "chmod -R a+rX /opt/lix",
+      "printf '#!/bin/sh\\nexport PYTHONPATH=/opt/lix/vendor\\nexec python3 /opt/lix/ai_cli.py \"$@\"\\n' > /usr/local/bin/lix",
+      "chmod +x /usr/local/bin/lix",
+      "PYTHONPATH=/opt/lix/vendor LIX_HEADLESS=1 python3 -c \"import sys; sys.path.insert(0, '/opt/lix'); import lix_core; from lix_core.cli_core import AICLI; print('lix', lix_core.VERSION)\""
+    ],
+    "run": [
+      "export LIX_HEADLESS=1 LIX_DATA_DIR=\"$STATE/lix-data\" LIX_CONFIG_FILE=\"$STATE/lix-config.json\" LIX_LOG_FILE=\"$STATE/lix-data/lix_cli.log\"",
+      "rc=0; lix --safe off --quiet || rc=$?; echo \"lix exit code: $rc\" >&2; exit \"$rc\""
+    ]
+  }
+}

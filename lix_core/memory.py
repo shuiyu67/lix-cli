@@ -702,7 +702,11 @@ JSON格式示例：
 
     def set_cli(self, cli):
         self.cli = cli
-        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            from lix_core.config import data_dir
+            project_dir = data_dir()
+        except Exception:
+            project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.memory = MemoryManager(project_dir)
         # 聊天记录目录跟随当前工作区（会话历史按工作目录隔离）
         chat_dir = getattr(cli, "chat_history_dir", None)
