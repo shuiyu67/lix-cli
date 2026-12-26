@@ -2384,7 +2384,7 @@ if TEXTUAL_AVAILABLE:
                 "",
                 "  ╔══════════════════════════════════════════════╗",
                 "  ║                                              ║",
-                "  ║    Lix CLI v9.4.0                        ║",
+                "  ║    Lix CLI v9.4.1                        ║",
                 "  ║    智能编程助手 · opencode 风格               ║",
                 "  ║                                              ║",
                 "  ╚══════════════════════════════════════════════╝",
@@ -2423,7 +2423,7 @@ if TEXTUAL_AVAILABLE:
             scroll = self.query_one("#chat-scroll")
             lines = [
                 ("", "msg-dim"),
-                ("  ◆ Lix CLI v9.4.0", "msg-welcome"),
+                ("  ◆ Lix CLI v9.4.1", "msg-welcome"),
                 ("", "msg-dim"),
                 ("   代码编辑 · 代码搜索 · Git 集成 · 多引擎", "msg-system"),
                 ("   输入 /help 查看命令 | /model 切换引擎", "msg-system"),
@@ -2591,7 +2591,7 @@ if TEXTUAL_AVAILABLE:
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
             workspace = os.path.basename(self.bridge.cwd())
             hdr.update(
-                f" ◆ Lix CLI v9.4.0 │ {workspace} │ {engine}{plan_tag}"
+                f" ◆ Lix CLI v9.4.1 │ {workspace} │ {engine}{plan_tag}"
             )
 
         def _update_status(self, text: str):

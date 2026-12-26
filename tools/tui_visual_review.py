@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     from lix_core.constants import VERSION as _LIX_VERSION
 except Exception:
-    _LIX_VERSION = "9.4.0"
+    _LIX_VERSION = "9.4.1"
 _VERSION_TAG = f"v{_LIX_VERSION}"
 
 CW, LH = 12.2, 24.4  # 字符宽 / 行高（rich SVG 导出常量）
