@@ -102,7 +102,8 @@ WebSocket `ws://<pc-ip>:<port>/`，所有帧都是 UTF-8 JSON：
 | PC → 手机 | `{"type":"notice","id":"r1","level":"warn","message":"..."}` | 提示（截断、文件保存失败等） |
 | PC → 手机 | `{"type":"done","id":"r1","content":"完整回答"}` | 本轮结束 |
 | PC → 手机 | `{"type":"error","id":"r1","message":"..."}` | 出错或忙 |
-| 手机 → PC | `{"type":"cancel","id":"r1"}` | 取消当前消息（轮间生效） |
+| 手机 → PC | `{"type":"cancel","id":"r1"}` | 在发送消息的连接上取消对应请求 |
+| PC → 手机 | `{"type":"done","id":"r1","cancelled":true,"content":""}` | 已取消，不返回之前的回答 |
 | 手机 → PC | `{"type":"status"}` → `{"type":"status_result","busy":false,"clients":1,"version":"..."}` | 查询状态 |
 | 手机 → PC | `{"type":"ping"}` → `{"type":"pong"}` | 心跳 |
 
@@ -110,6 +111,8 @@ WebSocket `ws://<pc-ip>:<port>/`，所有帧都是 UTF-8 JSON：
 
 - 同一时刻只处理**一条**消息；PC 忙时新消息直接回 `error`（「PC 端正在处理上一条消息…」），不排队
 - `done` 帧是在忙锁释放之后才发的，收到 `done` 立刻发下一条不会撞忙
+- 每条消息使用新的 `id`，发出后就可请求取消，无需等 `ack`。其他连接或不匹配的 `id` 会被忽略。兼容省略 `id` 的旧客户端，此时仅取消本连接当前的请求
+- 取消是协作式的。已启动的模型调用或工具可能要等到轮间才停止，已写入的文件和已执行的操作不会回滚。请等 `done` 再发下一条
 - 单帧上限 64MB；手机端单次上传 base64 上限约 3MB（对应约 2MB 文件）
 - 上传文件落到 PC 的 `clawli_files/` 目录（与旧通道同目录，文件名带时间戳+随机前缀防重名/防穿越）；≤64KB 的文本文件会内联进 prompt，图片只给路径，其余二进制只给路径+大小
 

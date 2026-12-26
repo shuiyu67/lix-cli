@@ -48,6 +48,7 @@ class _FakeCLI:
         self._tui_cancel = None
         self.script = script if script is not None else ["你", "好"]
         self.block_event = block_event
+        self.started = threading.Event()
         self.notice = notice
         self.seen_inputs = []
         self.tool_calls = []
@@ -56,6 +57,7 @@ class _FakeCLI:
     def process_conversation(self, text):
         self.seen_inputs.append(text)
         self.shared_conversation_history.append({"role": "user", "content": text})
+        self.started.set()
         if self.block_event is not None:
             self.block_event.wait(timeout=10)
         for piece in self.script:
@@ -267,10 +269,12 @@ def test_busy_rejects_second_message():
 
 # ── 取消 ──
 
-def test_cancel_sets_cli_cancel_event():
+@pytest.mark.parametrize("frame", [{"type": "cancel", "id": "r1"}, {"type": "cancel"}])
+def test_cancel_sets_cli_cancel_event(frame):
     port = _free_port()
     gate = threading.Event()
     cli = _FakeCLI(script=["a", "b", "c"], block_event=gate)
+    cli.shared_conversation_history.append({"role": "assistant", "content": "上轮回答"})
     srv = BridgeServer(cli, port)
     assert srv.start(token="secret-token-1")
     try:
@@ -278,20 +282,73 @@ def test_cancel_sets_cli_cancel_event():
         assert _recv(ws)["type"] == "auth_ok"
         ws.send(json.dumps({"id": "r1", "type": "message", "content": "长任务"}))
         assert _recv(ws)["type"] == "ack"
-        deadline = time.time() + 3
-        while cli._tui_cancel is None and time.time() < deadline:
-            time.sleep(0.02)
-        assert cli._tui_cancel is not None
-        ws.send(json.dumps({"type": "cancel", "id": "r1"}))
-        time.sleep(0.2)
-        assert cli._tui_cancel.is_set(), "cancel 帧没有设置取消事件"
+        assert cli.started.wait(timeout=3)
+        ws.send(json.dumps(frame))
+        assert cli._tui_cancel.wait(timeout=3), "cancel 帧没有设置取消事件"
         gate.set()
-        _until(ws, lambda f: f["type"] == "done", timeout=5)
+        done = _until(ws, lambda f: f["type"] == "done", timeout=5)[-1]
+        assert done == {"type": "done", "id": "r1", "cancelled": True, "content": ""}
         assert cli.cancel_seen is True
         assert cli._tui_cancel is None  # 结束后还原
+        assert srv.get_status()["busy"] is False
+        ws.send(json.dumps({"id": "r2", "type": "message", "content": "下一条"}))
+        assert _until(ws, lambda f: f["type"] == "done")[-1]["content"] == "abc"
         ws.close()
     finally:
+        gate.set()
         srv.stop()
+
+
+def test_cancel_requires_same_connection_and_request(server):
+    gate = server.cli.block_event = threading.Event()
+    owner = _connect(server.port, "secret-token-1")
+    other = _connect(server.port, "secret-token-1")
+    try:
+        assert _recv(owner)["type"] == _recv(other)["type"] == "auth_ok"
+        owner.send(json.dumps({"id": "r1", "type": "message", "content": "长任务"}))
+        assert _recv(owner)["type"] == "ack"
+        assert server.cli.started.wait(timeout=3)
+        for ws, fields in [(other, {"id": "r1"}), (other, {}), (owner, {"id": "旧请求"})]:
+            ws.send(json.dumps({"type": "cancel", **fields}))
+            ws.send(json.dumps({"type": "ping"}))  # 确保 cancel 已被处理
+            assert _recv(ws)["type"] == "pong"
+            assert not server.cli._tui_cancel.is_set()
+        gate.set()
+        assert _until(owner, lambda f: f["type"] == "done")[-1]["content"] == "你好"
+    finally:
+        gate.set()
+        owner.close()
+        other.close()
+
+
+def test_cancel_during_upload_skips_conversation(server, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_save(filename, data):
+        entered.set()
+        release.wait(timeout=5)
+        return _save_upload(filename, data)
+
+    monkeypatch.setattr(bridge_server, "_save_upload", slow_save)
+    ws = _connect(server.port, "secret-token-1")
+    try:
+        assert _recv(ws)["type"] == "auth_ok"
+        ws.send(json.dumps({
+            "id": "r1", "type": "message", "content": "读附件",
+            "files": [{"filename": "a.txt", "data": "YQ=="}],
+        }))
+        assert _recv(ws)["type"] == "ack"
+        assert entered.wait(timeout=3)
+        ws.send(json.dumps({"type": "cancel", "id": "r1"}))
+        ws.send(json.dumps({"type": "status"}))
+        assert _recv(ws)["busy"] is True
+        release.set()
+        assert _recv(ws) == {"type": "done", "id": "r1", "cancelled": True, "content": ""}
+        assert server.cli.seen_inputs == []
+        assert server.get_status()["busy"] is False
+    finally:
+        release.set()
+        ws.close()
 
 
 # ── 文件上传 ──

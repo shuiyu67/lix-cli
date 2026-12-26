@@ -22,7 +22,8 @@
        {"type":"done","id":"r1","content":"完整回答"}
        {"type":"error","id":"r1","message":"..."}
 
-  3) {"type":"cancel","id":"r1"}   → 取消当前正在处理的消息（设置取消事件）
+  3) {"type":"cancel","id":"r1"}   → 取消本连接指定的消息（兼容省略 id）
+     服务端 → {"type":"done","id":"r1","cancelled":true,"content":""}
   4) {"type":"status"}             → {"type":"status_result","busy":...,"clients":...,"version":"..."}
   5) {"type":"ping"}               → {"type":"pong"}
 
@@ -95,7 +96,6 @@ class BridgeServer:
         self._stop_future = None
         self._ready = threading.Event()
         self._run_lock = threading.Lock()
-        self._cancel_event = None
 
     # ── 生命周期 ──
 
@@ -217,6 +217,8 @@ class BridgeServer:
             "busy": self._run_lock.locked(),
         })
         self.clients.add(websocket)
+        # 每条连接只持有自己最后一次被接受的请求。忙拒绝不能覆盖它。
+        current_id = cancel = None
         try:
             async for raw in websocket:
                 try:
@@ -237,37 +239,43 @@ class BridgeServer:
                         "version": VERSION,
                     })
                 elif mtype == "cancel":
-                    ev = self._cancel_event
-                    if ev is not None:
-                        ev.set()
+                    if cancel is not None and ("id" not in msg or str(msg["id"]) == current_id):
+                        cancel.set()
                 elif mtype == "message":
-                    asyncio.create_task(self._handle_message(websocket, msg))
+                    req_id = str(msg.get("id") or uuid.uuid4().hex)
+                    if not self._run_lock.acquire(blocking=False):
+                        await self._send(websocket, {
+                            "type": "error", "id": req_id,
+                            "message": "PC 端正在处理上一条消息，请等它完成或先取消",
+                        })
+                        continue
+                    # 先登记再调度，确保连续收到的 message、cancel 按收帧顺序处理。
+                    current_id, cancel = req_id, threading.Event()
+                    asyncio.create_task(self._handle_message(websocket, msg, req_id, cancel))
         except Exception:
             pass
         finally:
             self.clients.discard(websocket)
 
-    async def _handle_message(self, websocket, data):
-        req_id = str(data.get("id") or uuid.uuid4().hex)
-        if not self._run_lock.acquire(blocking=False):
-            await self._send(websocket, {
-                "type": "error", "id": req_id,
-                "message": "PC 端正在处理上一条消息，请等它完成或先取消",
-            })
-            return
+    async def _handle_message(self, websocket, data, req_id, cancel):
         loop = asyncio.get_running_loop()
         terminal = None
         try:
             await self._send(websocket, {"type": "ack", "id": req_id})
 
             def emit(evt: dict):
+                if cancel.is_set():
+                    return
                 payload = dict(evt)
                 payload["id"] = req_id
                 self._emit_from_worker(websocket, loop, payload)
 
             # _run_turn 只返回终止帧（done / error），由这里在释放忙锁之后再发，
             # 避免客户端收到 done 立刻发下一条却遇到「正在处理上一条消息」
-            terminal = await loop.run_in_executor(None, self._run_turn, data, emit)
+            terminal = await loop.run_in_executor(None, self._run_turn, data, emit, cancel)
+            if cancel.is_set():
+                # 取消时 CLI 可能没有写入新的 assistant，不能把上一轮内容当作回答。
+                terminal = {"type": "done", "cancelled": True, "content": ""}
         finally:
             self._run_lock.release()
         if isinstance(terminal, dict):
@@ -277,8 +285,8 @@ class BridgeServer:
 
     # ── 一轮对话（worker 线程） ──
 
-    def _run_turn(self, data, emit):
-        """执行一轮对话。返回终止帧 dict（done / error），由调用方在释放忙锁后发送。"""
+    def _run_turn(self, data, emit, cancel):
+        """返回终止帧（done / error）。取消时由调用方统一构造 done。"""
         cli = self.cli
         if cli is None:
             return {"type": "error", "message": "PC 端 Lix CLI 未初始化"}
@@ -290,6 +298,8 @@ class BridgeServer:
         files = data.get("files") or []
         saved = []
         for item in files:
+            if cancel.is_set():
+                return
             if not isinstance(item, dict):
                 continue
             try:
@@ -300,6 +310,8 @@ class BridgeServer:
                       "message": f"文件 {item.get('filename', '?')} 保存失败: {e}"})
 
         text = self._compose_input(content, saved)
+        if cancel.is_set():
+            return
         if not text:
             return {"type": "error", "message": "消息内容为空"}
 
@@ -307,8 +319,6 @@ class BridgeServer:
         prev_think = getattr(engine, "thinking_delta_callback", None)
         prev_tool = getattr(cli, "tool_event_callback", None)
         prev_cancel = getattr(cli, "_tui_cancel", None)
-        cancel = threading.Event()
-        self._cancel_event = cancel
         cli._tui_cancel = cancel
 
         def on_delta(chunk):
@@ -336,6 +346,8 @@ class BridgeServer:
                 notice = engine.consume_truncation_notice()
             except Exception:
                 notice = None
+            if cancel.is_set():
+                return
             if notice:
                 emit({"type": "notice", "level": "warn", "message": notice})
             return {"type": "done", "content": self._last_assistant_text(cli)}
@@ -346,7 +358,6 @@ class BridgeServer:
             engine.thinking_delta_callback = prev_think
             cli.tool_event_callback = prev_tool
             cli._tui_cancel = prev_cancel
-            self._cancel_event = None
 
     # ── 辅助 ──
 
