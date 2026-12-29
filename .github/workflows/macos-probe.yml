@@ -1,0 +1,14 @@
+name: macos-probe
+on:
+  push:
+    branches: [ci/macos-probe]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - run: uname -a && sw_vers
