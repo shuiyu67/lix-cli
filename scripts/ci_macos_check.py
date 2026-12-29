@@ -76,7 +76,7 @@ try:
     os.makedirs(os.path.dirname(p), exist_ok=True)
     r1 = tm.execute("file_manager", {"operation": "write", "path": p, "content": "x = 1\ny = 2\n"})
     r2 = tm.execute("code_editor", {"operation": "edit", "path": p,
-                                    "old_string": "y = 2", "new_string": "y = 42"})
+                                    "old_text": "y = 2", "new_text": "y = 42"})
     txt = open(p, encoding="utf-8").read()
     r3 = tm.execute("file_manager", {"operation": "glob", "path": os.path.join(WORK, "sub"), "pattern": "*.py"})
     rec("M6 file_manager + code_editor", "y = 42" in txt and "hello.py" in str(getattr(r3, "output", r3)),
