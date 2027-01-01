@@ -4,6 +4,17 @@
 
 ---
 
+## v9.5.1 (2027-01-01) — 统一 `read` 多模态直传
+
+- **读取工具 `read` 统一支持媒体直传**：传入图片/音频/视频路径时按魔数优先、扩展名兜底识别媒体类型；模型配置勾选对应能力（`image_input` / `audio_input` / `video_input`）后，文件内容按**当前模型协议原生格式**随文本的「文件元信息」块一起回传给模型；文本文件继续按原有行号输出，行为不变
+- **文本元信息随媒体同发**：`role=tool` 消息以 `[text(元信息), media_part]` 形式发送，包含文件名、完整路径、类型/MIME、字节数（附 KB/MB）、修改时间、图片尺寸（PNG/JPEG/GIF/WEBP/BMP）、WAV 采样率与声道、模型协议与传输方式；解析不到的字段不编造
+- **按当前模型协议直接产出原生 part**：`openai_chat` 用 `image_url` / `input_audio` / `audio_url` / `video_url`；`anthropic` 用 `image.source.base64`；`google` 用 `inlineData`；`openai_responses` 用 `input_image`。同步修复三个协议适配器此前会把 `role=tool` 中的媒体静默拍平成文本丢弃的问题
+- **未勾选或不支持时明确降级**：返回「该模型不支持图片/音频/视频输入（需勾选 X_input）」及完整文件元信息，不静默失败；超体积限制同样给出明确说明（图片 8MB / 音频 20MB / 视频 32MB）
+- **历史媒体瘦身防上下文膨胀**：对话历史仅保留最近 2 条媒体 part，更早的降级为纯文本元信息占位，避免 base64 每轮重发
+- **环境变量与测试**：`env_model_entry` 支持 `LIX_IMAGE_INPUT` / `LIX_AUDIO_INPUT` / `LIX_VIDEO_INPUT`；新增 `tests/test_multimodal_read.py`（9 例）与协议层媒体保留用例，四协议 × 勾选/未勾选端到端实测通过
+
+---
+
 ## v9.5.0 (2027-01-01) — 全面通用 Agent 能力
 
 - **定位升级为全场景通用智能体**：系统提示词从「编程施工助手」升级为通用 Agent（编程、网页信息与搜索、办公文档/表格/数据、脚本与定时自动化、多工具编排）；移除原提示词里已不存在或已合并的幽灵工具引导（旧版引导模型调用独立的 `code_search` 工具，实际已并入 `code_editor`；默认未装 `browser_auto` 插件时不再误导模型直接调用它），改为准确列出 8 类真实内置工具

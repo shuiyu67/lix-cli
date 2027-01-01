@@ -68,6 +68,12 @@ class OpenAIResponsesAdapter(Adapter):
                     "call_id": m.get("tool_call_id") or m.get("id") or "",
                     "output": text_of(content),
                 })
+                # function_call_output.output 只收字符串；媒体以 input_image 紧跟
+                # 一条 user item 送出，元信息文本仍留在 output 里。
+                if isinstance(content, list):
+                    for p in content:
+                        if isinstance(p, dict) and p.get("type") == "input_image":
+                            out.append({"role": "user", "content": [p]})
                 continue
 
             if role == "assistant":

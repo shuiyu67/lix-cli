@@ -904,6 +904,9 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             self.shared_conversation_history.append(fc_history_entry)
 
             # 执行每个工具调用
+            from .multimodal import begin_tool_turn, take_pending_media, shrink_history_media
+            caps = self._current_media_caps()
+            proto = self._current_media_protocol()
             results = []
             for tc in tool_calls:
                 tool_name = tc.get("tool", tc.get("name", ""))
@@ -928,22 +931,32 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 _emit_evt = getattr(self, "_emit_tool_event", None)
                 if callable(_emit_evt):
                     _emit_evt(tool_name, preview, "calling")
+                begin_tool_turn(caps, proto)
                 result = self._execute_tool_by_name(tool_name, arguments)
+                media_parts = take_pending_media()
                 is_err = self._is_tool_error(result)
                 if is_err:
                     logger.warning(f"工具 {tool_name} 返回错误: {str(result)[:300]}")
                 if callable(_emit_evt):
                     _emit_evt(tool_name, preview, "error" if is_err else "success", result)
 
-                # 记录工具结果到历史（官方 OpenAI tool 消息不含 name 字段）
+                text_result = result if result else "执行完成"
+                # 勾选了对应能力时，read 的媒体内容以多模态 part 回传给模型；
+                # 循环回显仍只带文本摘要，避免 base64 重复进入下一轮 user 输入。
+                tool_content = ([{"type": "text", "text": text_result}] + media_parts
+                                if media_parts else text_result)
                 tool_result_msg = {
                     "role": "tool",
                     "tool_call_id": call_id,
-                    "content": result if result else "执行完成"
+                    "content": tool_content
                 }
                 self.shared_conversation_history.append(tool_result_msg)
 
-                results.append(f"[{tool_name}]: {result if result else '完成'}")
+                results.append(f"[{tool_name}]: {text_result}")
+
+            # 旧媒体只保留最近 2 条，其余就地降为文本占位，避免每轮重发全历史时
+            # 反复携带同一份 base64 撑爆上下文。
+            shrink_history_media(self.shared_conversation_history, keep_recent=2)
 
             # 返回工具结果，供下一轮 AI 处理。
             # 前缀与 model_conn.TOOL_RESULT_PREFIX 共用同一份字面量：拼装端
@@ -955,6 +968,35 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             # 不再静默吞掉：模型吐出的 _fc JSON 坏了要留痕，否则整轮会被当成普通文本
             logger.warning(f"解析 FC 响应失败，按普通文本处理: {e}")
             return None
+
+    def _current_media_caps(self):
+        """从当前引擎与模型注册表读取 image/audio/video 输入能力开关。"""
+        engine = getattr(self, "current_engine", None)
+        fields = (("image", "image_input"), ("audio", "audio_input"), ("video", "video_input"))
+        caps = {k: bool(getattr(engine, field, False)) for k, field in fields}
+        try:
+            from . import model_registry
+            entry = model_registry.get_model()
+            if entry:
+                for k, field in fields:
+                    caps[k] = caps[k] or bool(entry.get(field, False))
+        except Exception as e:
+            logger.warning(f"读取模型多模态能力失败: {e}")
+        return caps
+
+    def _current_media_protocol(self) -> str:
+        """读取当前模型的线缆协议，用于按模型格式构造多模态回传 part。"""
+        from .protocols import normalize_protocol
+        engine = getattr(self, "current_engine", None)
+        proto = getattr(engine, "protocol", None)
+        if not proto:
+            try:
+                from . import model_registry
+                entry = model_registry.get_model()
+                proto = (entry or {}).get("protocol")
+            except Exception as e:
+                logger.warning(f"读取模型协议失败: {e}")
+        return normalize_protocol(proto)
 
     @staticmethod
     def _is_tool_error(text) -> bool:

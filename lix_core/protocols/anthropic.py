@@ -87,10 +87,21 @@ class AnthropicAdapter(Adapter):
                 continue
 
             if role == "tool":
+                txt = text_of(content)
+                blocks: List[Dict[str, Any]] = []
+                if txt:
+                    blocks.append({"type": "text", "text": txt})
+                # read 多模态回传按 Anthropic 原生形态落在 tool_result.content 里，
+                # 不能再像纯文本那样只取 text_of，否则图片会被静默丢掉。
+                if isinstance(content, list):
+                    for p in content:
+                        if (isinstance(p, dict) and p.get("type") == "image"
+                                and isinstance(p.get("source"), dict)):
+                            blocks.append(p)
                 block = {
                     "type": "tool_result",
                     "tool_use_id": m.get("tool_call_id") or m.get("id") or "",
-                    "content": text_of(content),
+                    "content": blocks if len(blocks) > 1 else (txt or []),
                 }
                 self._push(out, "user", [block])
                 continue

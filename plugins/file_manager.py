@@ -366,6 +366,13 @@ class Liugin(LiuginSkill):
         if not os.path.isfile(file_path):
             return ToolResult.missing_path("文件", file_path)
 
+        # 统一读取入口：图片/音频/视频按模型能力开关直传多模态，未勾选则回文本说明。
+        # 非媒体文件返回 None，继续走原有按行文本读取逻辑。
+        from lix_core.multimodal import read_media
+        media_text = read_media(file_path)
+        if media_text is not None:
+            return ToolResult.ok(media_text, tool_name="file_manager")
+
         size = os.path.getsize(file_path)
         if size > 10 * 1024 * 1024:
             return ToolResult.fail(f"文件过大 ({size/1024/1024:.1f}MB)，请用 -n 限制行数", ErrorCode.INVALID_ARGS)

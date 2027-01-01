@@ -94,11 +94,18 @@ class GoogleAdapter(Adapter):
             if role == "tool":
                 call_id = m.get("tool_call_id") or m.get("id") or ""
                 name = m.get("name") or id_to_name.get(call_id) or "tool"
-                part = {"functionResponse": {
+                parts = [{"functionResponse": {
                     "name": name,
                     "response": {"result": text_of(content)},
-                }}
-                self._push(out, "user", [part])
+                }}]
+                # Gemini 的 functionResponse 只能带 JSON；媒体按 inlineData 紧跟在
+                # 同一条 user 消息的 parts 里，避免被拍平成文本丢掉。
+                if isinstance(content, list):
+                    for p in content:
+                        if (isinstance(p, dict) and p.get("type") == "inlineData"
+                                and isinstance(p.get("inlineData"), dict)):
+                            parts.append({"inlineData": p["inlineData"]})
+                self._push(out, "user", parts)
                 continue
 
             parts: List[Dict[str, Any]] = []

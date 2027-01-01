@@ -189,6 +189,26 @@ def test_image_block_conversion(proto):
     assert "看图" in dumped
 
 
+@pytest.mark.parametrize("proto,media_part", [
+    ("openai_chat", {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}),
+    ("anthropic", {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}),
+    ("google", {"type": "inlineData", "inlineData": {"mimeType": "image/png", "data": "QUJD"}}),
+    ("openai_responses", {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}),
+])
+def test_tool_result_media_kept_in_request_body(proto, media_part):
+    """read 回传的媒体放在 role=tool 消息里，发请求前不能被拍平成纯文本。"""
+    msgs = [{"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function",
+         "function": {"name": "file_manager", "arguments": '{"operation":"read","path":"a.png"}'}}]},
+        {"role": "tool", "tool_call_id": "c1",
+         "content": [{"type": "text", "text": "[文件元信息]\n文件名: a.png"}, media_part]},
+    ]
+    body = get_adapter(proto).build_body("m", msgs)
+    dumped = json.dumps(body, ensure_ascii=False)
+    assert "QUJD" in dumped, f"{proto} 把工具结果里的图片丢了"
+    assert "[文件元信息]" in dumped and "文件名: a.png" in dumped
+
+
 # ══════════════════════ 响应解析 ══════════════════════
 
 def test_parse_anthropic():
