@@ -237,19 +237,55 @@ python -m lix_link.daemon --name B --listen 0.0.0.0:9295 --server ws://<中继�
 | **FC** | OpenAI Function Calling 原生调用 |
 | **JSON** | 传统 `{"action": "use_tool", ...}` 格式 |
 
+## 图形化交互面板与自定义主题
+
+Lix TUI 在保留全部斜杠命令与纯键盘操作的同时，提供顶部可点击按钮条与同屏覆盖层面板（鼠标点击与键盘双通道操作）：
+
+- **顶栏 `#gui-bar` 按钮**：`☰ 左栏`（`F1`）、`◫ 右栏`（`F6`）、`⌘ 功能`（`Alt+P` 总控）、`⇄ 会话`（`/resume`）、`◉ 手机`（`/remote` 桥接）、`◆ 模型`（`/model`）、`✦ 主题`（`F7` / `/theme`）、`▤ 通知`（`F8` / `/toasts`）。
+- **核心快捷键**：`Alt+P` 功能总控、`Ctrl+P` 命令面板、`F1`/`F6` 开关左右栏、`F2` 换模型、`F3` 历史输入、`F4` 工具折叠、`F5`/`Alt+T` 循环主题、`F7` 主题面板、`F8` 通知中心、`F9`/`Ctrl+G` 快捷键速查；会话面板按 `R` 重命名，会话/主题/模型面板按 `D` 删除（均弹二次确认框）。
+- **非模态通知条**：不遮挡输入框，点击通知条或空闲时按 `Esc` 可立即关闭（默认自动隐藏），`F8` 通知中心支持一键清空。
+- **首启多步向导（`/setup`）**：首次启动自动进入 4 步向导（`1/4` 欢迎 → `2/4` 选默认模型 → `3/4` 选主题 → `4/4` 完成摘要），支持下一步 / 上一步 / 跳过并持久化偏好；日常启动不打扰，随时可用 `/setup` 重新进入。
+- **自定义主题（目录 `~/.lix/themes/`）**：支持内置 `obsidian` / `amber` / `paper` 与以下两种自定义格式（可在 `F7` / `/theme` 面板粘贴导入，缺省变量自动从 `obsidian` 继承，切回内置主题可直接 `/theme obsidian`、按 `F5` 或在 `F7` 面板选择 `obsidian`）：
+
+**A 类：结构化 JSON**（`~/.lix/themes/midnight.json`，支持 `#RGB` / `#RRGGBB` / `rgb(r, g, b)`）：
+
+```json
+{
+  "meta": { "description": "午夜蓝" },
+  "colors": {
+    "bg": "#12141a", "bg-light": "#1b1e27", "border": "#333947",
+    "text": "#e6e8ee", "accent": "#7aa2f7", "error": "#f7768e"
+  }
+}
+```
+
+**B 类：Textual CSS**（`~/.lix/themes/ocean.tcss`，安全隔离：禁 `@import` / 外链 `url(http...)` / 脚本）：
+
+```css
+$bg: #10161d;
+$text: #e2e8f0;
+$accent: #38bdf8;
+```
+
 ## 命令列表
 
 | 命令 | 说明 |
 |------|------|
 | `/help` | 显示帮助 |
 | `/safe` | 切换安全模式 |
-| `/model` | 列出模型 / 切换（`/model <名称>`） |
+| `/model` | 打开模型面板 / 切换（`/model <名称>`） |
 | `/model add` | 添加模型：填参数 → 测连 → 确认 → 保存 |
 | `/model test [名称]` | 重测连通性 |
 | `/model rm <名称>` | 删除模型 |
-| `/chat save/list/open` | 聊天记录管理 |
+| `/theme` | 打开主题面板（`F7`），或 `/theme <名称>` 直接切换（如 `/theme obsidian`） |
+| `/setup` | 重新进入 4 步首启引导向导（模型 + 主题配置） |
+| `/team` | Team Agent 多模型协作面板与指令 |
+| `/budget` | 查看/设置四级执行预算（会话 / 任务 / 单轮 / 单工具） |
+| `/plugin` | 插件面板与插件市场管理（`list` / `install` / `remove` / `update`） |
+| `/toasts` | 打开通知中心（`F8`） |
+| `/chat save/list/open` | 聊天记录与工作区管理 |
 | `/file.read <路径>` | 读取文件 |
-| `/remote` | 远程连接帮助 |
+| `/remote` | 手机桥接配置面板与远程连接命令 |
 | `/link` | 多端互联：`/link start\|stop\|status\|peers\|tasks\|send <设备> <提示词> [--file 路径]\|result <task_id>\|cancel <task_id>\|config` |
 | `/notify` | 切换任务完成通知 |
 | `/scheduler` / `/remind` | 管理定时任务 |
