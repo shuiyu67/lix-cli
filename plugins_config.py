@@ -25,3 +25,6 @@ ENABLE_TOOL_SEARCH = True
 ENABLE_WORKFLOW = True
 
 ENABLE_LIX_LINK = True
+
+# v10.0.0 Team Agent：默认关闭（SPEC §2/§8），显式开启才注册 /team 命令
+ENABLE_TEAM_AGENT = False

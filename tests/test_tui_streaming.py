@@ -227,7 +227,9 @@ def test_end_to_end_upstream_stream_shows_up_in_bubble(slow_sse):
 
     asyncio.run(_run())
 
-    seen_texts = [t for _, t in stamps]
+    # TypewriterBubble 创建瞬间为空、由自己的定时器推进首帧；
+    # 该空帧不是可见文本，跳过后再校验逐帧增长
+    seen_texts = [t for _, t in stamps if t]
     assert seen_texts, "应采到流式气泡"
     assert seen_texts[0] == "一", f"首帧应只含第一段，实际 {seen_texts[0]!r}"
     assert seen_texts[-1] == "一二三", f"终帧应完整，实际 {seen_texts[-1]!r}"
