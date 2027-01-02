@@ -84,13 +84,16 @@ def env_model_entry():
                 entry[field] = int(raw)
             except ValueError:
                 pass
-    # 评测/无界面环境下勾选多模态能力；不设置时默认 False（不回传媒体）
+    # v10.0.0 A3：LIX_*_INPUT 为强制覆盖项，显式 0/false/no/off 可强制关；
+    # 未设置时不写 entry，由模型声明与协议协商决定（默认 image 开）
     for env_key, field in (("LIX_IMAGE_INPUT", "image_input"),
                            ("LIX_AUDIO_INPUT", "audio_input"),
                            ("LIX_VIDEO_INPUT", "video_input")):
         raw = _env(env_key).lower()
         if raw in ("1", "true", "yes", "on"):
             entry[field] = True
+        elif raw in ("0", "false", "no", "off"):
+            entry[field] = False
     effort = _env("LIX_THINKING_EFFORT")
     if effort:
         entry["thinking"] = True

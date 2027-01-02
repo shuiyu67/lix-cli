@@ -29,6 +29,7 @@ class ToolInvocationContext:
     deadline: float = 0.0          # monotonic 绝对时刻
     cancel_event: threading.Event = field(default_factory=threading.Event)
     pending_media: list = field(default_factory=list)
+    cap_sources: dict = field(default_factory=dict)
 
 
 @dataclass

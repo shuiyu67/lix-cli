@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional
 from .contracts import (BatchCancelToken, BatchResult, ToolCallSpec,
                         ToolInvocationContext, ToolOutcome)
 from .event_log import EventLog
-from ..multimodal import current_caps, current_protocol
+from ..multimodal import current_caps, current_cap_sources, current_protocol
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,7 @@ class ConcurrentToolRunner:
                     ctx = ToolInvocationContext(
                         call_id=spec.call_id, caps=current_caps(),
                         protocol=current_protocol(),
+                        cap_sources=current_cap_sources(),
                         deadline=self._deadline_fn(),
                         cancel_event=cancel_token.event)
                     self.event_log.emit("tool_start", {"call_id": spec.call_id,
@@ -130,6 +131,7 @@ class ConcurrentToolRunner:
             ctx = ToolInvocationContext(
                 call_id=spec.call_id, caps=current_caps(),
                 protocol=current_protocol(),
+                cap_sources=current_cap_sources(),
                 deadline=self._deadline_fn(),
                 cancel_event=cancel_token.event)
             self.event_log.emit("tool_start", {"call_id": spec.call_id,

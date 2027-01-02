@@ -83,8 +83,9 @@ def test_plan_confirm_flow():
                          "self_check_cmd": "", "capability_note": "general"}])
     p.selected_models = ["m-a", "m-b"]
     out = p.command_handler("plan --confirm")
-    assert "plan 已确认" in out
-    assert p.state.state == "ROLE_PLAN"
+    assert "职能分配表已确认" in out
+    assert "各角色结论" in out and "验证方式" in out
+    assert p.state.state in ("ACTIVE", "DEGRADED")
 
 
 def test_plan_confirm_without_plan():

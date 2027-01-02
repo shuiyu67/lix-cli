@@ -42,6 +42,8 @@ class TeamAgentPlugin:
         self.coordinator = None
         self.probe_results = []
         self.selected_models = []
+        self.event_log = None
+        self.cost_guard = None
 
     def set_cli(self, cli):
         self.cli = cli
@@ -109,9 +111,10 @@ class TeamAgentPlugin:
         return self._format_probe_summary(self.probe_results)
 
     def _init_team(self) -> None:
-        from lix_core.orchestration import (Coordinator, MechanicalVerdict,
-                                            ModelProbe, RoleEnginePool,
-                                            TeamPlanner, TeamStateMachine)
+        from lix_core.orchestration import (Coordinator, CostGuard, EventLog,
+                                            MechanicalVerdict, ModelProbe,
+                                            RoleEnginePool, TeamPlanner,
+                                            TeamStateMachine, resolve_team_budget)
         cli = self.cli
         self.state = TeamStateMachine()
         cfg = {}
@@ -124,9 +127,12 @@ class TeamAgentPlugin:
         self.pool = RoleEnginePool(cli, max_models=max_models)
         self.pool.set_session(self.state.session_id)
         self.planner = TeamPlanner(self.state.session_id, [])
+        self.event_log = getattr(cli, "event_log", None) or EventLog()
+        self.cost_guard = CostGuard(resolve_team_budget(cfg))
         self.coordinator = Coordinator(
             cli, self.state, self.planner, self.pool,
-            MechanicalVerdict(), max_workers=int(cfg.get("max_workers", 4) or 4))
+            MechanicalVerdict(), max_workers=int(cfg.get("max_workers", 4) or 4),
+            cost_guard=self.cost_guard, event_log=self.event_log)
         self.coordinator.probe = ModelProbe(cli)
 
     # ── /team probe ───────────────────────────────────────────────────────
@@ -215,7 +221,8 @@ class TeamAgentPlugin:
                 return _err("TEAM_PLAN_STALE", "plan 已失效，重新生成后再确认")
             self.planner.confirm(plan)
             self.state.plan_ready()
-            return "plan 已确认，可开始分派"
+            header = f"[Team] 职能分配表已确认（{len(plan.roles)} 个角色），开始按依赖分派。"
+            return header + "\n" + self._dispatch(plan)
         if "--edit" in rest:
             if _is_non_tty():
                 return _err("TEAM_NON_INTERACTIVE", "非 TTY 环境编辑需交互，请进 TUI")
@@ -229,6 +236,12 @@ class TeamAgentPlugin:
         if plan is None:
             return _err("TEAM_PLAN_INVALID", "尚无 plan，用 /team plan --edit 生成")
         return self._format_plan(plan)
+
+    def _dispatch(self, plan) -> str:
+        """按确认后的 plan 分派并输出固定结构汇总（D4/D5）。"""
+        self.coordinator.dispatch(plan)
+        summary = self.coordinator.last_summary
+        return summary.format_text() if summary is not None else "无角色产出"
 
     def _make_default_plan(self):
         models = self.selected_models or [r.name for r in self.probe_results if r.health == "healthy"]
@@ -275,6 +288,9 @@ class TeamAgentPlugin:
             "active_roles": self.pool.active_models if self.pool else [],
             "plan_confirmed": bool(self.planner and self.planner.get_plan() and
                                   self.planner.get_plan().confirmed),
+            "degraded_level": (self.coordinator.last_summary.degraded_level
+                               if self.coordinator and self.coordinator.last_summary else ""),
+            "cost": (self.cost_guard.usage.to_dict() if self.cost_guard else None),
         }
         if as_json:
             return json.dumps(snapshot, ensure_ascii=False)
@@ -282,6 +298,10 @@ class TeamAgentPlugin:
         lines.append(f"已选模型: {snapshot['selected_models'] or '（无）'}")
         lines.append(f"活跃角色 engine: {snapshot['active_roles'] or '（无）'}")
         lines.append(f"plan 已确认: {snapshot['plan_confirmed']}")
+        if snapshot["degraded_level"]:
+            lines.append(f"降级层级: {snapshot['degraded_level']}")
+        if snapshot["cost"] is not None:
+            lines.append(self.cost_guard.format())
         return "\n".join(lines)
 
     # ── /team off ──────────────────────────────────────────────────────────

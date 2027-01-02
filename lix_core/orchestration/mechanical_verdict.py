@@ -64,9 +64,14 @@ class MechanicalVerdict:
             results.append(CheckResult(name=name, cmd=cmd, exit_code=exit_code,
                                        evidence_tail=tail))
 
+        any_unverified = any(c.exit_code is None for c in results)
+        any_failed = any(c.exit_code not in (0, None) for c in results)
         if not any_executed:
             # 没有可执行的检查：unverified，不宣称已验证
             status = "unverified"
+        elif any_unverified:
+            # 任一检查无法执行则禁止标 pass；有明确失败优先 fail，否则 unverified
+            status = "fail" if any_failed else "unverified"
         else:
             status = "pass" if all_pass else "fail"
         return Verdict(role_id=role_id, status=status, checks=results,

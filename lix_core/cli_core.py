@@ -1312,9 +1312,9 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             from .multimodal import begin_tool_turn, take_pending_media, shrink_history_media
             from .safety import tier_of
             from .orchestration import ToolCallSpec
-            caps = self._current_media_caps()
-            proto = self._current_media_protocol()
-            begin_tool_turn(caps, proto)
+            resolved = self._resolve_media_caps()
+            proto = resolved.protocol
+            begin_tool_turn(resolved.caps, proto, resolved.sources)
             specs = []
             for idx, tc in enumerate(tool_calls):
                 tool_name = tc.get("tool", tc.get("name", ""))
@@ -1385,20 +1385,26 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             logger.warning(f"解析 FC 响应失败，按普通文本处理: {e}")
             return None
 
-    def _current_media_caps(self):
-        """从当前引擎与模型注册表读取 image/audio/video 输入能力开关。"""
+    def _resolve_media_caps(self):
+        """v10.0.0 A3：统一走三段式协商（env 强制覆盖 > 模型声明 > 协议降级）。"""
+        from .orchestration import resolve_media_caps
         engine = getattr(self, "current_engine", None)
         fields = (("image", "image_input"), ("audio", "audio_input"), ("video", "video_input"))
-        caps = {k: bool(getattr(engine, field, False)) for k, field in fields}
         try:
             from . import model_registry
-            entry = model_registry.get_model()
-            if entry:
-                for k, field in fields:
-                    caps[k] = caps[k] or bool(entry.get(field, False))
+            entry = dict(model_registry.get_model() or {})
         except Exception as e:
             logger.warning(f"读取模型多模态能力失败: {e}")
-        return caps
+            entry = {}
+        # 兼容直接挂在 engine 上的声明（9.x 自定义引擎），不覆盖注册表条目
+        for _, field in fields:
+            if field not in entry and hasattr(engine, field):
+                entry[field] = bool(getattr(engine, field))
+        return resolve_media_caps(entry, self._current_media_protocol())
+
+    def _current_media_caps(self):
+        """返回当前 image/audio/video 输入能力开关（A3 协商结果）。"""
+        return self._resolve_media_caps().caps
 
     def _current_media_protocol(self) -> str:
         """读取当前模型的线缆协议，用于按模型格式构造多模态回传 part。"""
