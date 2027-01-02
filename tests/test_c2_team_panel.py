@@ -72,10 +72,7 @@ def test_team_panel_theme_tokens_work_for_all_three_themes():
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             for theme in ("obsidian", "amber", "paper"):
-                try:
-                    app.theme = theme
-                except Exception:
-                    pytest.skip("主题名与当前构建不匹配")
+                app.theme = theme
                 await pilot.pause()
                 txt, visible = app._team_panel_text(27)
                 assert visible is True and "预算" in str(txt)
