@@ -177,9 +177,12 @@ class ControlHub:
                           "msg", "", str(t.get("description", ""))[:200]))
         return items
 
+    def _theme_registry(self) -> ThemeRegistry:
+        reg = getattr(self.app, "_user_themes", None)
+        return reg if reg is not None else ThemeRegistry()
+
     def _items_themes(self):
-        from .tui_controls import ThemeRegistry
-        reg = ThemeRegistry()
+        reg = self._theme_registry()
         items = []
         for name in BUILTIN_THEMES:
             items.append(("◉ " + name, "内置主题（不可覆盖）", "theme", name, "Enter 立即切换"))
@@ -192,26 +195,46 @@ class ControlHub:
         return items
 
     def _items_toasts(self):
-        items = [("✕ 清空通知", "清空全部通知", "act", "toasts_clear", "")]
+        items = [("✕ 清空通知", "清空全部通知并关闭通知条", "act", "toasts_clear", "")]
         for t in reversed(self.toasts.list(20)):
             mark = {"info": "·", "success": "✓", "warn": "!", "error": "✗"}.get(t.level, "·")
-            prog = f" [{t.progress:.0f}%]" if t.progress is not None else ""
             items.append((mark + " " + t.text[:60],
-                          f"{t.level}{prog}" + (f" · 跳转 {t.action}" if t.action else ""),
+                          f"{t.level}" + (f" · 跳转 {t.action}" if t.action else ""),
                           "toast", t.action or "", ""))
         return items
 
-    # ── 面板内快捷键（R 重命名 / D 删除，D 走 F4 确认）──
+    # ── 面板内快捷键（R 重命名 / D 删除，D 走 F4 确认；按条目类别严格守卫）──
     def panel_keys(self, panel_id: str) -> Dict[str, Callable]:
         if panel_id == "sessions":
             return {
-                "r": lambda item: ("session_rename", item[3] if item else ""),
-                "d": lambda item: ("confirm_delete_session", item[3] if item else ""),
+                "r": lambda item: (
+                    ("session_rename", item[3])
+                    if item and len(item) >= 4 and item[2] == "session" and item[3]
+                    else None
+                ),
+                "d": lambda item: (
+                    ("confirm_delete_session", item[3])
+                    if item and len(item) >= 4 and item[2] == "session" and item[3]
+                    else None
+                ),
             }
         if panel_id == "themes":
-            return {"d": lambda item: ("confirm_delete_theme", item[3] if item else "")}
+            return {
+                "d": lambda item: (
+                    ("confirm_delete_theme", item[3])
+                    if item and len(item) >= 4 and item[2] == "theme"
+                    and item[3] and str(item[3]).lower() not in BUILTIN_THEMES
+                    else None
+                ),
+            }
         if panel_id == "model_panel":
-            return {"d": lambda item: ("confirm_delete_model", item[3] if item else "")}
+            return {
+                "d": lambda item: (
+                    ("confirm_delete_model", item[3])
+                    if item and len(item) >= 4 and item[2] == "model" and item[3]
+                    else None
+                ),
+            }
         return {}
 
     def confirm_spec(self, target: str, payload: str) -> Optional[PanelSpec]:
@@ -344,17 +367,143 @@ class ControlHub:
             actions=[("导入并切换", "submit"), ("取消", "cancel")],
         )
 
-    def _form_onboarding(self):
+    def onboarding_candidates(self) -> Tuple[List[str], str, List[str], str]:
+        """收集首启向导的候选模型与主题，仅读取已有配置，不修改真实密钥。"""
+        models: List[str] = []
+        current_model = ""
+        try:
+            eng = getattr(self.cli, "current_engine", None)
+            if eng is not None and hasattr(eng, "list_registry_models"):
+                m_list, cur = eng.list_registry_models()
+                models = [str(m.get("name")) for m in (m_list or []) if isinstance(m, dict) and m.get("name")]
+                current_model = str(cur or "")
+        except Exception:
+            pass
+        if not models:
+            try:
+                from . import model_registry
+                m_list, cur = model_registry.list_models()
+                models = [str(m.get("name")) for m in (m_list or []) if isinstance(m, dict) and m.get("name")]
+                current_model = str(cur or "")
+            except Exception:
+                pass
+        if not models and self.cli is not None:
+            engs = getattr(self.cli, "engines", None)
+            if isinstance(engs, dict) and engs:
+                models = [str(k) for k in engs.keys()]
+                if hasattr(self.cli, "get_current_engine_name"):
+                    try:
+                        current_model = str(self.cli.get_current_engine_name() or "")
+                    except Exception:
+                        pass
+        if not current_model and models:
+            current_model = models[0]
+
+        reg = self._theme_registry()
+        themes = list(BUILTIN_THEMES) + [t.name for t in reg.list()]
+        cur_theme = "obsidian"
+        fn_disp = getattr(self.app, "_current_theme_display_name", None)
+        if callable(fn_disp):
+            try:
+                cur_theme = str(fn_disp() or "obsidian")
+            except Exception:
+                pass
+        else:
+            prefs = getattr(self.app, "prefs", None)
+            if prefs is not None and hasattr(prefs, "get"):
+                cur_theme = str(prefs.get("theme", "obsidian") or "obsidian")
+        if cur_theme not in themes and themes:
+            cur_theme = themes[0]
+        return models, current_model, themes, cur_theme
+
+    @staticmethod
+    def resolve_onboarding_choice(raw: str, candidates: List[str], default: str) -> str:
+        s = (raw or "").strip()
+        if not s:
+            return default
+        if s.isdigit():
+            idx = int(s) - 1
+            if 0 <= idx < len(candidates):
+                return candidates[idx]
+        if s in candidates:
+            return s
+        low = s.lower()
+        for c in candidates:
+            if c.lower() == low:
+                return c
+        return s
+
+    def onboarding_step_spec(self, step: int, state: Optional[Dict[str, str]] = None) -> PanelSpec:
+        """F3 多步骤首启向导（1/4 欢迎 → 2/4 选模型 → 3/4 选主题 → 4/4 完成摘要）。"""
+        models, cur_model, themes, cur_theme = self.onboarding_candidates()
+        st = dict(state or {})
+        sel_model = st.get("model") or cur_model
+        sel_theme = st.get("theme") or cur_theme
+        step = max(1, min(4, int(step)))
+
+        if step == 1:
+            return PanelSpec(
+                name="onboarding",
+                title="首启向导 (1/4) · 欢迎使用 Lix CLI",
+                kind="wizard",
+                subtitle=(
+                    "顶栏按钮可鼠标直达各面板；快捷键 Alt+P 总控 · F7 主题 · F8 通知 · F9 快捷键。\n"
+                    "点击「下一步」快速选好默认模型与主题，或点击「跳过」立即开始（随时可 /setup 重进）。"
+                ),
+                fields=[],
+                hidden={"step": "1", "model": sel_model, "theme": sel_theme},
+                actions=[("下一步", "next"), ("跳过", "skip")],
+            )
+        if step == 2:
+            preview = "  ".join(
+                f"{i}.{m}{'(当前)' if m == cur_model else ''}"
+                for i, m in enumerate(models[:6], 1)
+            ) or "(当前尚未配置模型，稍后可用 /model add 添加)"
+            return PanelSpec(
+                name="onboarding",
+                title="首启向导 (2/4) · 选择默认引擎/模型",
+                kind="wizard",
+                subtitle=f"可选模型：{preview}\n输入序号或名称，留空保持当前（不修改已有密钥）。",
+                fields=[
+                    PanelField("model", "默认模型（序号或名称）", sel_model,
+                               "输入序号或名称，留空保持当前"),
+                ],
+                hidden={"step": "2", "model": sel_model, "theme": sel_theme},
+                actions=[("下一步", "next"), ("上一步", "prev"), ("跳过", "skip")],
+            )
+        if step == 3:
+            preview = "  ".join(
+                f"{i}.{t}{'(当前)' if t == cur_theme else ''}"
+                for i, t in enumerate(themes[:8], 1)
+            )
+            return PanelSpec(
+                name="onboarding",
+                title="首启向导 (3/4) · 选择界面主题",
+                kind="wizard",
+                subtitle=f"可选主题：{preview}\n支持内置与自定义主题，输入序号或名称（随时可用 F7 / /theme 切换）。",
+                fields=[
+                    PanelField("theme", "界面主题（序号或名称）", sel_theme,
+                               "例如 obsidian / amber / paper 或序号"),
+                ],
+                hidden={"step": "3", "model": sel_model, "theme": sel_theme},
+                actions=[("下一步", "next"), ("上一步", "prev"), ("跳过", "skip")],
+            )
         return PanelSpec(
-            name="onboarding", title="首启引导：4 步把 Lix 配好",
+            name="onboarding",
+            title="首启向导 (4/4) · 完成配置摘要",
             kind="wizard",
-            subtitle="① 配模型 ② 连手机 APK ③ 开 Team ④ 设预算（随时可跳过）",
-            fields=[
-                PanelField("step", "步骤 (1-4)", "1", "输入 1/2/3/4", required=True),
-                PanelField("value", "该步参数（可留空直接看指引）", "", "按步骤提示填写"),
-            ],
-            actions=[("下一步/执行", "submit"), ("跳过", "cancel")],
+            subtitle=(
+                f"默认模型：{sel_model or '(保持当前)'}\n"
+                f"界面主题：{sel_theme or 'obsidian'}\n"
+                "点击「完成」应用并保存偏好，或按「上一步」返回修改。"
+            ),
+            fields=[],
+            hidden={"step": "4", "model": sel_model, "theme": sel_theme},
+            actions=[("完成", "finish"), ("上一步", "prev"), ("跳过", "skip")],
         )
+
+    def _form_onboarding(self):
+        return self.onboarding_step_spec(1)
 
     # ── 动作执行 ──────────────────────────────────────────────────────────
     def submit(self, panel_id: str, values: Dict[str, str], action: str = "submit") -> str:
@@ -384,16 +533,8 @@ class ControlHub:
             ok = bool(sm and payload and sm.delete_session(payload))
             msg = f"已删除会话 {payload}" if ok else "删除会话失败或未找到"
         elif target == "confirm_delete_theme":
-            reg = ThemeRegistry()
-            t = reg.get(payload)
-            ok = False
-            if t and t.source and os.path.isfile(t.source):
-                try:
-                    os.remove(t.source)
-                    ok = True
-                except OSError:
-                    pass
-            msg = f"已删除主题 {payload}" if ok else "删除主题失败"
+            reg = self._theme_registry()
+            _ok, msg = reg.delete(payload)
         elif target == "confirm_delete_model":
             from . import model_registry
             try:
@@ -456,33 +597,25 @@ class ControlHub:
         return f"预算已更新（本会话生效）：{vals}"
 
     def _submit_theme_import_json(self, v, action):
-        from .tui_controls import ThemeRegistry
-        reg = ThemeRegistry()
+        reg = self._theme_registry()
         ok, msg = reg.save_upload((v.get("name") or "").strip(), v.get("content") or "", "structured")
         if ok:
             self.toasts.push(msg, "success", "themes")
         return msg
 
     def _submit_theme_import_css(self, v, action):
-        from .tui_controls import ThemeRegistry
-        reg = ThemeRegistry()
+        reg = self._theme_registry()
         ok, msg = reg.save_upload((v.get("name") or "").strip(), v.get("content") or "", "css")
         if ok:
             self.toasts.push(msg, "success", "themes")
         return msg
 
     def _submit_onboarding(self, v, action):
-        step = (v.get("step") or "1").strip()
-        hints = {
-            "1": "步骤 1 配模型：打开「模型配置」表单填名称/地址/密钥/模型名；当前模型可用 F2 切换",
-            "2": "步骤 2 连手机 APK：打开「连接手机 APK」向导，端口默认 9080，token≥8 位",
-            "3": "步骤 3 开 Team：打开「Team Agent」面板点「开启并探测」，选 ≥2 健康模型后确认 plan",
-            "4": "步骤 4 设预算：打开「状态与预算」面板点「设置预算」，按需填四级秒数",
-        }
-        if step not in hints:
-            return "请输入步骤 1/2/3/4"
-        self.toasts.push(hints[step], "info", "onboarding")
-        return hints[step]
+        if action in ("skip", "cancel"):
+            return "已跳过首启引导"
+        model_name = (v.get("model") or "").strip()
+        theme_name = (v.get("theme") or "obsidian").strip()
+        return f"首启配置完成：模型 {model_name or '默认'} · 主题 {theme_name}"
 
     def act(self, panel_id: str, kind: str, payload: str) -> Tuple[str, Optional[str]]:
         """列表项选中后的动作。返回 (提示文本, 要继续打开的面板或 None)。"""
@@ -491,9 +624,11 @@ class ControlHub:
         if kind == "form":
             return "", payload
         if kind == "theme":
-            return f"主题已切换：{payload}", payload
+            return f"主题已切换：{payload}", None
         if kind == "session":
             return f"已恢复会话：{payload}", None
+        if kind == "toast":
+            return "", (payload or None)
         if kind == "model":
             try:
                 from . import model_registry
@@ -537,7 +672,7 @@ class ControlHub:
             return (str(p.command_handler("off"))[:200], None) if p else ("Team 未装配", None)
         if aid == "toasts_clear":
             self.toasts.clear()
-            return "已清空通知", "toasts"
+            return "", None
         if aid == "status_refresh":
             return "状态已刷新", "status"
         if aid == "model_test":

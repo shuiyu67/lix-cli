@@ -1,8 +1,8 @@
 # Lix CLI TUI 全面 GUI 交互化改造方案（含 v10.0.1 进度台账与接续提示词）
 
-> 状态：**进行中（v10.0.1 为临时快照提交，非正式 Release）**
-> 代码基线：`shuiyu67/lix-cli` `master` tag `v10.0.1`（基于 `v10.0.0` `c4710d0` 之上）
-> 验证基线：`python -m pytest tests/ -q` → **854 passed, 30 skipped**；新增测试 `tests/test_tui_interactive_gui.py` **15 passed**；真渲染 5 张 SVG 证据 **GUI_RENDER_PASS**；`spark-x2.6-4b` headless 真机冒烟 3.6s 通过。
+> 状态：**主体与收尾任务已完成（工作分支 `feat/tui-gui-finish`，基于临时快照 `v10.0.1`；私有真机模型 `spark-x2.6-4b` TUI 联调与正式发版留待原作者本机收口）**
+> 代码基线：`shuiyu67/lix-cli` `master` tag `v10.0.1`（基于 `v10.0.0` `c4710d0` 之上），`VERSION` 保持 `10.0.1` 未改
+> 历史基线（`v10.0.1`）：`python -m pytest tests/ -q` → **854 passed, 30 skipped**；`tests/test_tui_interactive_gui.py` **15 passed**；真渲染 5 张 SVG 证据 **GUI_RENDER_PASS**；`spark-x2.6-4b` headless 真机冒烟 3.6s 通过。本轮在 `tests/test_tui_interactive_gui.py` 追加覆盖任务 A–F 及回归用例，并新增 `tests/conftest.py` 隔离测试期用户目录。
 
 ---
 
@@ -51,61 +51,62 @@ LixTUI (lix_core/tui.py)
 ## 三、六阶段实施计划与完成度台账
 
 ### 阶段 1：统一交互面板骨架 + 顶栏入口 + 布局持久化（D2）—— ✅ 已完成
-- [x] 同屏覆盖层 `FormOverlay`（`lix_core/tui_forms.py`）：固定 6 个字段槽位池、提交/取消按钮、Esc 关闭、Enter 提交、Tab 切焦点、打开时隐藏底层组件（含 `#gui-bar`）、关闭恢复。
-- [x] `CommandPalette` 扩展：支持 `open(..., keys=...)` 面板级快捷键、鼠标点击行直接执行（`on_click` 命中行号）。
+- [x] 同屏覆盖层 `FormOverlay`（`lix_core/tui_forms.py`）：固定 8 字段槽位池 + 4 按钮槽位池（`MAX_FIELDS=8` / `MAX_BUTTONS=4`）、自定义动作按钮路由（`submit`/`confirm_ok`/`next`/`prev`/`skip`/`finish`/`bridge_start`/`bridge_stop`/`cancel`）、Esc 关闭、Enter 提交、Tab 跨字段/按钮切焦点、窄屏可滚动（`overflow-y: auto`）、打开时互斥关闭其他覆盖层并隐藏底层组件（含 `#gui-bar`）、关闭恢复。
+- [x] `CommandPalette` 扩展：支持 `open(..., keys=...)` 面板级快捷键与 `_PalInput` 守卫（`R`/`D` 仅在合法目标行触发、不误拦截搜索输入）、鼠标点击行直接执行（`on_click` 命中行号）、窄屏 `max-width: 96%` 适配。
 - [x] 顶栏 GUI 按钮条 `#gui-bar`：左栏、右栏、功能总控、会话、远程桥接、模型、主题、通知 8 个可点按钮；窄屏 tiny 时自动隐藏。
-- [x] 底部通知条 `#toast-bar`（高度 1，初始隐藏）。
-- [x] `LayoutPrefs`（`tui_layout_prefs.json`）持久化：左右栏开关、抽屉状态、当前主题；`on_mount` 恢复（D2）。
-- [x] 快捷键：`Alt+P` 功能总控面板、`F8` 通知中心（`action_onboarding` 走 `/setup`）。
+- [x] 底部通知条 `#toast-bar`（高度 1，初始隐藏，不遮挡 `#input-area`）。
+- [x] `LayoutPrefs`（`~/.lix/tui_prefs.json`）持久化：左右栏开关、抽屉状态、当前主题、`onboarded` 标记；`on_mount` 统一恢复（D2）。
+- [x] 快捷键：`Alt+P` 功能总控面板、`F7` 主题面板、`F8` 通知中心、`F9`/`Ctrl+G` 快捷键速查（`action_onboarding` 走 `/setup`）。
 
-### 阶段 2：控制面面板化（高痛点优先）—— ✅ 主体完成（少量动作仍需真机联调）
+### 阶段 2：控制面面板化（高痛点优先）—— ✅ 已完成
 由 `ControlHub` 统一提供数据与执行，列表型走 `CommandPalette`，表单型走 `FormOverlay`：
 - [x] 总控面板 `main`（所有子面板入口聚合）。
-- [x] `/remote bridge` 连接 APK 向导表单 `remote_bridge`（地址/端口/配对码/自动重连），对接 `_start_bridge`。
-- [x] 模型新增表单 `model_form`（名称、base_url、api_key、模型 ID 等）对接 `model_registry` 落盘；模型列表面板 `model_panel`。
+- [x] `/remote bridge` 连接 APK 向导表单 `remote_bridge`（端口 / token，支持启动/停止/取消），对接 `bridge_server`。
+- [x] 模型新增表单 `model_form`（名称、base_url、api_key、模型 ID 等）对接 `model_registry` 落盘；模型列表面板 `model_panel`（Enter 同步切换 `current_engine` 与 `model_registry`）。
 - [x] Team Agent 面板 `team`（角色/模型/状态查看与启停动作入口）。
 - [x] Lix Link 节点/任务面板 `link` + 启动节点 `link_start` / 发送任务 `link_send` 表单。
 - [x] 状态与预算面板 `status` + 预算调整表单 `budget_form`。
 - [x] 配置/插件面板 `plugins`。
-- [x] 命令兼容拦截（C2）：`_handle_command` 开头查 `COMMAND_TO_PANEL`，裸命令（无参数）弹面板，带参数（如 `/theme obsidian`）继续走原 handler。
+- [x] 命令兼容拦截（C2）：`_handle_command` 开头查 `COMMAND_TO_PANEL`，裸命令（无参数）弹面板，带参数（如 `/theme obsidian`、`/theme <含空格主题名>`、`/plugin list`、`/remote bridge 9080 <token>`）继续走原 handler。
 
-### 阶段 3：历史会话管理面板（对标 WorkBuddy）—— ✅ 主体完成
+### 阶段 3：历史会话管理面板（对标 WorkBuddy）—— ✅ 已完成
 - [x] 会话独立实体列表 `sessions`：读取 `session_manager.list_sessions()`，按 `updated_at` 时间倒序，展示标题 + 更新时间 + 引擎/模型 + 消息数。
-- [x] 工作区绑定展示 `workspaces`（当前工作区目录/会话归属）。
-- [x] 会话操作：Enter 恢复/浏览会话、`R` 重命名（弹 `session_rename` 表单）、`D` 删除（弹 F4 不可逆确认框 `confirm_delete_session`）。
+- [x] 工作区绑定展示 `workspaces`（当前工作区目录/会话归属，选择后真实调用切换）。
+- [x] 会话操作：Enter 恢复/浏览会话、`R` 重命名（弹 `session_rename` 表单）、`D` 删除（弹 F4 不可逆确认框 `confirm_delete_session`，且仅对会话行生效）。
 - [x] `lix_core/session.py` 新增 `rename_session(session_id, new_title)` 与 `delete_session(session_id)`。
 - [x] 与命令面板/总控面板打通。
 
-### 阶段 4：通知中心、首启向导、确认框、Markdown 渲染（F2/F3/F4/E1）—— ⚠️ 部分完成
-- [x] F2：非模态 toast + 进度百分比显示在 `#toast-bar`，历史进 `ToastCenter`，`F8` 打开通知列表面板 `toasts`。
-- [x] F4：真不可逆确认框机制（`confirm_spec` + `confirm_ok` 字段隐藏输入 + Enter 确认 / Esc 取消），已接入「删除会话」「删除主题」。
+### 阶段 4：通知中心、首启向导、确认框、Markdown 渲染（F2/F3/F4/E1）—— ✅ 已完成
+- [x] F2：非模态通知条 `#toast-bar` + `ToastCenter` + `F8` 通知列表面板 `toasts`；不遮挡 `#input-area`，打开覆盖层时自动隐藏；支持点击通知条关闭、空闲时按 `Esc` 关闭、`is_mounted` 守卫的 `set_timer` 自动隐藏，以及 `F8` 面板「清空通知」（清空 `ToastCenter` 并隐藏通知条，不再回弹新通知）。
+- [x] F4：真不可逆确认框机制（`confirm_spec` + 确认/取消按钮），已接入「删除会话」「删除自定义主题」「删除模型」；内置主题与非目标行受种类守卫保护。
 - [x] E1：`_system()` 检测 Markdown 语法时用 `rich.markdown.Markdown` 富文本渲染；AI 正文非代码段也走 Markdown 富文本 + 代码块 Syntax 高亮。
-- [⚠️] F3 首启向导：目前只做了「首次启动弹一条非模态 toast 提示 + `/setup` 打开 `onboarding` 单页表单（选主题/引擎/预算）」。**还没做 WorkBuddy 那种多步骤（Welcome → 选模型 → 选主题 → 完成）的 Step-by-Step 向导与进度指示。**
-- [ ] 长任务进度条 `progress` 目前只有数据结构与文本 `[xx%]` 展示，**尚未接入真实后台任务进度源，也未做可视化进度条控件**。
+- [x] F3 首启向导：升级为真正的 4 步同屏向导（`1/4` 欢迎页 → `2/4` 选择默认模型 → `3/4` 选择主题 → `4/4` 完成摘要），复用单件 `FormOverlay`（零 `ModalScreen`），支持「下一步 / 上一步 / 跳过 / 完成 / Esc」；完成时经既有模型与主题持久化接口生效并置 `prefs["onboarded"]=True`，首次启动自动弹出（与 `_maybe_diff_setup` 互斥），后续启动不再打扰；`/setup`、`action_onboarding` 与总控面板可随时重进。
+- [x] 进度通知收口：确认开放式生成/工具循环无可靠 0..100% 静态进度源，去掉 `#toast-bar` 与 `_items_toasts` 中易误导的静态 `[xx%]` 展示（保留 `Toast.progress` / `ToastCenter.push(..., progress=...)` 兼容签名），将 `is_generating` 与 `_tui_stage` 真实状态接入文字通知。
 
-### 阶段 5：主题 / TUI 样式开放（A + B 双格式）—— ⚠️ A 基本完成，B 有缺口
-- [x] 内置三主题 `obsidian` / `amber` / `paper` 保持兼容（`THEME_ORDER` 循环不变）。
-- [x] A 结构化 JSON 主题：校验字段与颜色格式（hex/rgb）、注册为 Textual `Theme`、立即切换并持久化 `prefs["theme"]`；支持导入文件或粘贴 JSON 文本两种入口（`theme_import_json` 表单）。
-- [x] B Textual CSS 主题：导入 `.css` / 粘贴 CSS，做危险代码过滤（禁 `@import` 远程、禁 `url(http...)` 外联等白名单式变量提取），保存到用户主题目录。
-- [x] `/theme` 面板 `themes`：列出内置 + 自定义主题，Enter 切换，`I`/`N` 导入，`D` 删除自定义主题（走 F4 确认，删的是当前主题时回落 `obsidian`）。
-- [ ] **缺口 B1（重要）**：B 类 CSS 主题的真正生效逻辑只是半成品——`_apply_user_theme` 里用正则抓 `$var: value;` 去改 `self._active` 字典再 `refresh_css()`，但 Textual 的 `$变量` 来自 CSS 编译期的 theme 变量表，改 Python dict 不一定驱动已编译样式重新求值；且 `self.theme = name` 在 `name` 不在已注册 theme 中时会走异常回退。需要改为：**从 CSS 中提取颜色变量，构造或合并进 Textual Theme 注册（`self.register_theme`），或者把安全过滤后的 CSS 通过 `styles` 追加注入（注意 Textual CSS 里 `$var` 必须在 `App.CSS` 编译前定义，运行时追加优先用字面值替换变量后注入）**。
-- [ ] **B2**：`on_mount` 恢复 `saved_theme` 时直接 `self.theme = saved_theme`，若 saved_theme 是 B 类自定义主题名会抛异常被吞掉回落 `obsidian`；应改为统一调用 `_apply_user_theme(saved_theme)`。
-- [ ] **B3**：主题删除后 `prefs["theme"]` 若等于已删主题需同步清理（当前 `_execute` 删除分支要核对是否重置 prefs）。
+### 阶段 5：主题 / TUI 样式开放（A + B 双格式）—— ✅ 已完成
+- [x] 内置三主题 `obsidian` / `amber` / `paper` 保持兼容（`THEME_ORDER` 循环不变，自定义主题一并纳入循环）。
+- [x] A 结构化 JSON 主题：校验字段与严格颜色格式（`#RGB`/`#RRGGBB`/`rgb(0..255)`）、与 B 类统一注册为 Textual `Theme`、支持中英文及含空格显示名与确定性 ASCII slug（`custom-<sha1_8>`）双向映射、缺省变量继承 `obsidian` 并按背景亮度自动判定 `dark`、导入后立即切换并持久化 `prefs["theme"]`。
+- [x] B Textual CSS 主题：支持 `.tcss`/`.css` 文件或粘贴导入（兼容纯变量声明与安全规则块）；安全隔离在去注释前后双重拦截 `@import`、外网 `url(http...)`、`data:`、`<script`、`expression(` 及注释混淆指令，白名单提取合法颜色变量（含 `background`/`panel`/`surface`/`foreground`/`primary`/`secondary` 别名）并统一注册为 Textual `Theme`。
+- [x] `/theme` 面板 `themes`：列出内置 + 自定义主题，Enter 真正调用 `_apply_user_theme` 切换，`D` 删除自定义主题（F4 确认，拒绝删除内置主题）。
+- [x] **已修 B1**：A/B 两类主题统一走「提取并校验颜色变量 → 合并 `obsidian` 缺省项 → `register_theme(Theme(name=slug, ...))` → 设置 `self.theme = slug`」，Textual CSS 变量与视图实时生效。
+- [x] **已修 B2**：`on_mount` 恢复持久化主题统一调用 `_apply_user_theme(saved_theme, persist=False)`，A 类与 B 类自定义主题重启后均可准确恢复，缺失时安全回落 `obsidian`。
+- [x] **已修 B3**：`ThemeRegistry.delete()` 删除文件后自动 `reload()`，且 `ControlHub` 与 `LixTUI` 共享同一 `_user_themes` 实例；删除当前激活主题（含显示名、NFC/NFD 变体或 slug）时自动回落 `obsidian`、同步 `prefs["theme"] = "obsidian"` 并注销旧 slug。
 
-### 阶段 6：全量验证、真机交互与发布收尾 —— ⚠️ 部分完成
-- [x] 全量 pytest：854 passed, 30 skipped（命令 `python -m pytest tests/ -q`，约 100s）。
-- [x] 新增测试文件 `tests/test_tui_interactive_gui.py`（15 个用例：prefs 持久化、主题 A/B 校验与导入与删除确认、模型表单提交落盘、remote bridge 配置、会话列表/重命名/删除、总控面板列表非空、表单确认流等）。
+### 阶段 6：全量验证、真机交互与发布收尾 —— ✅ 收尾完成（仅私有真机模型留待原作者本机复测）
+- [x] 历史基线 pytest（`v10.0.1`）：854 passed, 30 skipped；本轮在 `feat/tui-gui-finish` 上全量与 TUI 子集回归通过（新增 `tests/conftest.py` 隔离临时 `prefs_path` / `themes_dir`，不污染真实 `~/.lix/`）。
+- [x] 扩充 `tests/test_tui_interactive_gui.py`：在保留原 15 个用例基础上，追加覆盖任务 A（A/B 主题导入/中文与空格名/安全隔离/CSS 变量生效/重启恢复/删除激活主题回落）、任务 B（首启自动弹 4 步向导/上一步下一步跳过/持久化/二次启动静默/`/setup` 重进）、任务 D（去假 `%`/点击与 Esc 与清空关闭/不遮挡输入区）、任务 E（F9 宽窄屏键位核对）及覆盖层互斥、`/plugin <args>` C2 兼容与面板 `R`/`D` 快捷键回归。
 - [x] 修复 `tests/test_tui_streaming.py` 两处流式时序偶发失败（改为轮询等待超时放宽 + 检查正文变化，非放宽断言造假）。
 - [x] 真渲染冒烟截图脚本：`.design` 外的临时脚本 `../_render_gui_evidence.py`（在工作区根目录，不在包内），运行产出 5 张 SVG 到 `.design/lix_cli_10/qa_evidence/gui/`：01 首页+顶栏、02 会话面板、03 remote bridge 表单、04 主题面板、05 关闭左栏。
 - [x] 真机模型 `spark-x2.6-4b` headless 冒烟通过（输出 `Lix10OK`，3.6s）。
-- [ ] **未做**：Textual `pilot` 真鼠标点击（`pilot.click("#gui-sessions")`、`pilot.click("#pal-overlay", offset=...)`）端到端测试——目前测试多直接调 `open_control` / `submit` / `act`。
-- [ ] **未做**：窄屏（如 70×24、40×20）下面板溢出/遮挡测试；表单超过 6 个字段或长列表滚动测试。
-- [ ] **未做**：真实模型在 TUI 内发消息并触发控制面/主题切换的端到端实测（只用假 `_StreamCli` 做了渲染，headless 真机只跑了纯 CLI 没跑 TUI）。
-- [ ] **未做**：README / HELP.md / 快捷键速查浮层（`show_keys` 里只加了部分）完整同步新键位（Alt+P、F8、面板内 R/D）；未做正式 GitHub Release（用户明确只要临时提交 10.0.1，不要当正式版发布）。
+- [x] Textual `pilot` 真鼠标点击端到端测试：覆盖 `pilot.click("#gui-sessions")`、`pilot.click("#pal-row-...")`、`remote_bridge`（`#form-btn-0` 提交 / `#form-btn-2` 取消）及 2 按钮/确认表单（`#form-btn-0` / `#form-btn-1`）、Esc 关闭恢复底层组件与焦点。
+- [x] 窄屏测试：`size=(70, 24)` 与 `size=(110, 32)` 下循环打开并 Esc 关闭 `main` / `sessions` / `themes` / `remote_bridge` / `model_form`，断言零异常、无溢出崩溃、底层与输入区完整恢复。
+- [x] 跨设备端到端流式 + 覆盖层验证（§4.F 情况 2）：复用本地 `_SlowSSE` HTTP SSE 服务 + 真 `ModelConnection`（`_RealEngineCli`），跑通「提问 1 → 流式上屏 → 打开/关闭总控面板 → 继续提问 2 完成」全链路不卡泵。
+- [x] 文档与快捷键速查同步：`HELP.md`、`README.md` 与 `tui.py` 的 F9 `_render_keys_overlay`（宽/窄屏）、`_show_help` 已完整同步 `#gui-bar`、`Alt+P`、`F7`、`F8`、`F9`、面板内 `R`/`D`、`/setup` 向导、A/B 主题示例与 `~/.lix/themes/` 目录及切回 `obsidian` 方法。
+- [ ] **留待原作者本机复测（§4.F 情况 1 / §4.G）**：私有模型 `spark-x2.6-4b` 在 TUI 内的真实联网收发联调、合并回 `master` 及正式版本号/Release 决策（本轮未改 `VERSION`、未动 `v10.0.1` tag）。
 
 ---
 
-## 四、第二模型接续提示词（直接复制可用）
+## 四、第二模型接续提示词（v10.0.1 历史交接存档；上述任务已于 `feat/tui-gui-finish` 完成）
 
 ```text
 你在接手 Lix CLI v10.0.1（临时快照）的「TUI 全面 GUI 交互化改造」收尾任务。前一个模型已完成主体骨架和大部分面板，现在由你把它做完、做稳、修好已知缺口。
@@ -165,5 +166,7 @@ G. 最终验收与提交：
 | `lix_core/tui_hub.py` | ControlHub 控制面数据、校验、提交、快捷键与确认框业务 |
 | `lix_core/tui.py` | `#gui-bar`、`#toast-bar`、open_control、_apply_user_theme*、on_button_pressed、_system MD |
 | `lix_core/session.py` | rename_session / delete_session |
-| `tests/test_tui_interactive_gui.py` | 新增交互单元测试（15 例） |
+| `tests/conftest.py` | 自动隔离测试期 `prefs_path`（预置 `onboarded: true`）与 `themes_dir`，不污染真实 `~/.lix/` |
+| `tests/test_tui_interactive_gui.py` | TUI 交互化验收与回归测试集（含原 15 例 + 任务 A–F 及修复回归用例） |
+| `HELP.md` / `README.md` | 图形化交互面板、快捷键速查、`/setup` 向导与 A/B 自定义主题用户文档 |
 | `../_render_gui_evidence.py` | 工作区根目录下的真渲染 SVG 证据脚本（输出到工作区 `.design/lix_cli_10/qa_evidence/gui/`） |

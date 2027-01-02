@@ -22,6 +22,7 @@ Vim 模态编辑逻辑全部在 vim_keys.py（纯函数可单测），本文件�
 
 import os
 import sys
+import unicodedata
 
 from .constants import TEXTUAL_AVAILABLE, VERSION
 from .tui_controls import (BUILTIN_THEMES, DESTRUCTIVE_IDS, GUI_ACTIONS,
@@ -289,12 +290,13 @@ if TEXTUAL_AVAILABLE:
     }
     #pal-box {
         width: 76;
+        max-width: 96%;
         height: auto;
         max-height: 90%;
         background: $bg-light;
         border: solid $border-strong;
         padding: 0 1 1 1;
-        margin: 2 4;
+        margin: 1 2;
     }
     #pal-title {
         color: $text;
@@ -1195,7 +1197,7 @@ if TEXTUAL_AVAILABLE:
     def _is_interactive_trigger(name: str, args: str) -> bool:
         """判断斜杠命令是否应弹出交互面板（带完整参数时仍走原命令，保证兼容）。"""
         a = (args or "").strip()
-        if name in ("setup", "plugin", "budget", "toasts"):
+        if name in ("setup", "budget", "toasts"):
             return True
         if not a:
             return True
@@ -1298,6 +1300,30 @@ if TEXTUAL_AVAILABLE:
                     total += 100 - len(t) // 10
         return total
 
+    class _PalInput(Input):
+        """命令面板搜索框：在 Input 吃掉按键前，按守卫条件转发面板快捷键（如 R/D、Ctrl+T/X）。"""
+
+        async def _on_key(self, event):
+            try:
+                pal = self.app.query_one("#pal-overlay", expect_type=CommandPalette)
+            except Exception:
+                pal = None
+            if pal is not None and pal.is_open():
+                key = event.key
+                if len(key) > 1 and key in pal._keys:
+                    if pal._try_panel_key(key):
+                        event.prevent_default()
+                        event.stop()
+                        return
+                elif len(key) == 1:
+                    low = key.lower()
+                    if low in pal._keys and (key.isupper() or not self.value):
+                        if pal._try_panel_key(low):
+                            event.prevent_default()
+                            event.stop()
+                            return
+            await super()._on_key(event)
+
     class CommandPalette(Vertical):
         """全功能模糊命令面板（opencode ctrl+p）——同屏覆盖层实现。
 
@@ -1316,13 +1342,15 @@ if TEXTUAL_AVAILABLE:
             self._on_pick = None
             self._pool = []
             self._keys = {}
+            self._key_guards = {}
             self._row_to_idx: Dict[int, int] = {}
+            self._toast_was_visible = False
 
         def compose(self) -> ComposeResult:
             with Container(id="pal-box"):
                 yield Static("命令面板", id="pal-title")
                 yield Static("", id="pal-hint", markup=False)
-                yield Input(placeholder="搜索命令 / 工具 / 引擎 / 会话…", id="pal-input")
+                yield _PalInput(placeholder="搜索命令 / 工具 / 引擎 / 会话…", id="pal-input")
                 with VerticalScroll(id="pal-list"):
                     for i in range(self.POOL_SIZE):
                         yield Static("", classes="pal-item", markup=False, id=f"pal-row-{i}")
@@ -1364,15 +1392,33 @@ if TEXTUAL_AVAILABLE:
                     self.app.query_one(wid).display = visible
                 except Exception:
                     pass
+            try:
+                bar = self.app.query_one("#toast-bar")
+                if not visible:
+                    self._toast_was_visible = bool(bar.display)
+                    bar.display = False
+                else:
+                    if self._toast_was_visible and bool(getattr(bar, "content", "") or getattr(bar, "renderable", "")):
+                        bar.display = True
+                    self._toast_was_visible = False
+            except Exception:
+                pass
 
         def open(self, items, on_pick, title=None, placeholder=None, select=None,
-                 keys=None, hint=None):
+                 keys=None, hint=None, key_guards=None):
+            close_others = getattr(self.app, "_close_other_overlays", None)
+            if callable(close_others):
+                try:
+                    close_others(keep="pal")
+                except Exception:
+                    pass
             self._items = items
             self._filtered = list(items)
             self._cursor = 0
             self._offset = 0
             self._on_pick = on_pick
             self._keys = dict(keys or {})
+            self._key_guards = dict(key_guards or {})
             self._open = True
             self.display = True
             self._set_base_visible(False)
@@ -1422,19 +1468,21 @@ if TEXTUAL_AVAILABLE:
                 pass
 
 
-        def close(self, pick=None):
+        def close(self, pick=None, silent: bool = False):
             if not self._open:
                 return
             self._open = False
             self._keys = {}
+            self._key_guards = {}
             self.display = False
             self._set_base_visible(True)
-            cb = self._on_pick
+            cb = None if silent else self._on_pick
             self._on_pick = None
-            try:
-                self.app.query_one("#user-input").focus()
-            except Exception:
-                pass
+            if not silent:
+                try:
+                    self.app.query_one("#user-input").focus()
+                except Exception:
+                    pass
             if cb is not None:
                 try:
                     cb(pick)
@@ -1443,6 +1491,28 @@ if TEXTUAL_AVAILABLE:
 
         def is_open(self):
             return self._open
+
+        def _try_panel_key(self, key: str) -> bool:
+            if not self._open:
+                return False
+            actual_key = key if key in self._keys else key.lower()
+            if actual_key not in self._keys:
+                return False
+            cur = self._filtered[self._cursor] if self._filtered else None
+            guard = self._key_guards.get(actual_key)
+            if guard is not None:
+                try:
+                    if not guard(cur):
+                        return False
+                except Exception:
+                    return False
+            fn = self._keys[actual_key]
+            self.close(None)
+            try:
+                fn(cur)
+            except Exception:
+                pass
+            return True
 
         # ── 点击通道（与 ↑↓ + Enter 等价，C1 双通道）──
 
@@ -1471,15 +1541,8 @@ if TEXTUAL_AVAILABLE:
         def on_key(self, event):
             if not self._open:
                 return
-            if event.key in self._keys:
+            if self._try_panel_key(event.key):
                 event.prevent_default(); event.stop()
-                fn = self._keys[event.key]
-                cur = self._filtered[self._cursor] if self._filtered else None
-                self.close(None)
-                try:
-                    fn(cur)
-                except Exception:
-                    pass
                 return
             if event.key == "up":
                 event.prevent_default(); event.stop()
@@ -1977,6 +2040,11 @@ if TEXTUAL_AVAILABLE:
                 return
 
             if not self.vim_enabled:
+                if event.key == "escape":
+                    try:
+                        self.app.action_cancel()
+                    except Exception:
+                        pass
                 return  # 退化为普通 TextArea
 
             if self.vim.mode == "INSERT":
@@ -2083,6 +2151,12 @@ if TEXTUAL_AVAILABLE:
             # 交互化基础设施：布局偏好 + 控制面中枢
             self.prefs = LayoutPrefs()
             self.control_hub = ControlHub(self)
+            self._theme_name_to_slug: Dict[str, str] = {}
+            self._theme_slug_to_name: Dict[str, str] = {}
+            self._toast_timer = None
+            self._onboarding_state: Optional[Dict[str, str]] = None
+            self._was_generating = False
+            self._cancelled_turn = False
             self._user_themes = ThemeRegistry()
             self._apply_user_theme_registration()
             self.bridge = _TUIBridge(cli)
@@ -2186,7 +2260,13 @@ if TEXTUAL_AVAILABLE:
             return active.get(var) or _THEME_SPECS["obsidian"].get(var, "")
 
         def _code_theme(self) -> str:
-            """深色主题用 monokai，浅色 paper 用 friendly（Pygments 内置）。"""
+            """深色主题用 monokai，浅色主题用 friendly（Pygments 内置）。"""
+            try:
+                cur = self.current_theme
+                if cur is not None and not getattr(cur, "dark", True):
+                    return "friendly"
+            except Exception:
+                pass
             return "friendly" if getattr(self, "theme", "obsidian") == "paper" else "monokai"
 
         def watch_theme(self, theme):
@@ -2197,6 +2277,21 @@ if TEXTUAL_AVAILABLE:
             except Exception:
                 pass
             self._refresh_theme_views()
+
+        def watch_is_generating(self, generating: bool):
+            """把真实生成/命令运行状态接入通知中心（不输出虚假静态百分比）。"""
+            if not getattr(self, "is_mounted", False):
+                return
+            if generating:
+                self._was_generating = True
+                self._cancelled_turn = False
+                self._toast("任务处理中…", "info", auto_hide=0.0)
+            elif getattr(self, "_was_generating", False):
+                self._was_generating = False
+                if getattr(self, "_cancelled_turn", False):
+                    self._cancelled_turn = False
+                else:
+                    self._toast("处理已完成", "success", auto_hide=4.0)
 
         def _refresh_theme_views(self):
             if not hasattr(self, "bridge") or not getattr(self, "is_mounted", False):
@@ -2240,16 +2335,13 @@ if TEXTUAL_AVAILABLE:
             reg = getattr(self, "_user_themes", None)
             user_names = [t.name for t in reg.list()] if reg else []
             order = list(THEME_ORDER) + user_names
-            if self.theme in order:
-                i = order.index(self.theme)
+            cur_disp = self._current_theme_display_name()
+            if cur_disp in order:
+                i = order.index(cur_disp)
             else:
                 i = 0
             nxt = order[(i + 1) % len(order)]
-            if nxt in THEME_ORDER:
-                self.theme = nxt
-                self.prefs.set("theme", nxt)
-            else:
-                self._apply_user_theme(nxt)
+            self._apply_user_theme(nxt, persist=True)
             self._toast(f"主题已切换：{nxt}", "info", "themes")
 
         def _set_display(self, selector: str, visible: bool):
@@ -2433,10 +2525,7 @@ if TEXTUAL_AVAILABLE:
             self.sidebar_visible = bool(self.prefs.get("sidebar_visible", True))
             saved_theme = str(self.prefs.get("theme", "obsidian") or "obsidian")
             if saved_theme != "obsidian":
-                try:
-                    self.theme = saved_theme
-                except Exception:
-                    self.theme = "obsidian"
+                self._apply_user_theme(saved_theme, persist=False)
             # 面板固定单件（此后只 update() 刷新，杜绝 remove_children/mount 竞态堵泵）
             for pid in ("panel-sessions", "panel-files", "panel-engine"):
                 try:
@@ -2444,19 +2533,18 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     pass
             self._apply_responsive()
-            # F3：首启非模态引导提示（不打断对话、不阻塞）
-            if not bool(self.prefs.get("onboarded", False)):
-                self._toast("首次使用？按 Alt+P 打开全部功能，/setup 进入首启引导",
-                            "info", "onboarding")
-                self.prefs.set("onboarded", True)
             self._enter_home()
             self._update_header()
             self._update_footer()
             self._update_inspector()
             self.query_one("#user-input").focus()
             self.call_after_refresh(self._apply_responsive)
-            # 首次运行：让用户花 3 秒定下 Diff 显示方式
-            self.call_after_refresh(self._maybe_diff_setup)
+            # F3：仅首次启动自动弹出多步骤向导，完成后/跳过置 onboarded=True，日常不打扰
+            if not bool(self.prefs.get("onboarded", False)):
+                self.call_after_refresh(self.action_onboarding)
+            else:
+                # 首次运行：让用户花 3 秒定下 Diff 显示方式（与首启向导互斥防叠层）
+                self.call_after_refresh(self._maybe_diff_setup)
 
         def _init_vim_mode(self):
             try:
@@ -3388,12 +3476,7 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     pass
                 return
-            try:
-                pal = self.query_one(CommandPalette)
-                if pal.is_open():
-                    pal.close(None)
-            except Exception:
-                pass
+            self._close_other_overlays(keep="keys")
             self._render_keys_overlay()
             ov.can_focus = True
             ov.display = True
@@ -3427,20 +3510,26 @@ if TEXTUAL_AVAILABLE:
             t.append(" 下面带 Ctrl / Alt / F 的组合键，在输入框里直接生效，不用切焦点:\n\n", style=self._c("TEXT_DIM"))
 
             left = [
+                ("Alt+P", "功能总控面板(全部图形面板)"),
+                ("F7 / F8", "主题与样式面板 / 通知中心"),
                 ("F9 / Ctrl+G", "打开/关闭本教程"),
-                ("Alt+T / F5", "换主题(深色/琥珀/纸白)"),
+                ("Alt+T / F5", "循环切换主题(含自定义)"),
                 ("Ctrl+P", "命令面板(搜所有功能)"),
                 ("F2", "切换模型"),
                 ("F1 / F6", "开关左栏 / 右栏"),
-                ("Shift+Tab", "换模式(智能/YOLO/计划)"),
+                ("Shift+Tab / Alt+M", "换模式(智能/YOLO/计划)"),
                 ("Ctrl+T", "切换思考挡位"),
                 ("Ctrl+O", "计划模式开关"),
                 ("Ctrl+N / Ctrl+L", "新对话 / 清屏"),
                 ("F3 / F4", "历史输入 / 折叠工具"),
                 ("Enter / Shift+Enter", "发送 / 换行"),
-                ("Esc", "取消当前生成"),
+                ("Esc", "取消生成 / 关闭面板与通知"),
             ]
             right = [
+                ("面板内 R / D", "会话重命名 / 删除(确认框)"),
+                ("顶栏按钮", "鼠标点左栏/右栏/功能/会话/手机/模型/主题/通知"),
+                ("/setup", "重新进入 4 步首启向导"),
+                ("/theme [名]", "主题面板 / 切换内置或自定义主题"),
                 ("/ 或 @", "命令候选 / 引用文件"),
                 ("Tab", "补全候选，不执行"),
                 ("Ctrl+Space", "输入框与聊天区切换焦点"),
@@ -3448,11 +3537,9 @@ if TEXTUAL_AVAILABLE:
                 ("j / k (聊天区)", "上下滚动"),
                 ("Ctrl+F / Ctrl+B", "翻页下 / 翻页上"),
                 ("i (聊天区)", "回到输入框"),
-                ("Ctrl+X", "前缀: n新会话 c压缩"),
-                ("", "x导出 q退出 ?帮助"),
+                ("Ctrl+X", "前缀: n新会话 c压缩 x导出 q退出 ?帮助"),
                 ("/help", "列出全部斜杠命令"),
                 ("/keys", "斜杠命令打开本教程"),
-                ("", ""),
             ]
             if not narrow:
                 for (lk, ld), (rk, rd) in zip(left, right):
@@ -3466,9 +3553,10 @@ if TEXTUAL_AVAILABLE:
                     row.append("\n")
                     t.append_text(row)
             else:
-                for k, d in left[:9]:
+                compact_rows = left[:10] + [("面板内 R / D", "会话重命名 / 删除(确认框)")]
+                for k, d in compact_rows:
                     t.append("  " + cpad(k, 18), style=self._c("ACCENT2"))
-                    t.append(_clip(d, max(10, min(30, w - 30))) + "\n", style=self._c("TEXT"))
+                    t.append(_clip(d, max(10, min(36, w - 26))) + "\n", style=self._c("TEXT"))
                 t.append("\n  窗口拉宽(>=100列)可看两栏完整教程", style=self._c("TEXT_MUTED"))
 
             try:
@@ -3534,7 +3622,8 @@ if TEXTUAL_AVAILABLE:
             left_raw = f"Lix CLI │ {workspace} │ {engine}{plan_tag}"
             # 顶栏 padding 0 1（2 列）+ "◆ "（2 列），故内容预算 = W − 4
             avail = max(24, (self.size.width or 120) - 4)
-            theme_cn = {"obsidian": "深色", "amber": "琥珀", "paper": "纸白"}.get(self.theme, self.theme)
+            disp_theme = self._current_theme_display_name()
+            theme_cn = {"obsidian": "深色", "amber": "琥珀", "paper": "纸白"}.get(disp_theme, disp_theme)
             right = f"主题·{theme_cn}  {datetime.now():%H:%M}"
             left = _clip(left_raw, max(12, avail - _w(right) - 2))
             pad = " " * max(1, avail - _w(left) - _w(right))
@@ -3879,6 +3968,7 @@ if TEXTUAL_AVAILABLE:
                 self._stage_text = text
                 w.add_class("active")
                 self._stage_paint()
+                self._update_toast_bar_live(f"状态 · {text}")
 
             try:
                 self.call_from_thread(_apply)
@@ -4500,6 +4590,11 @@ if TEXTUAL_AVAILABLE:
 
         def _maybe_diff_setup(self):
             """首次运行：交互式完成 diff 显示方式的快捷配置"""
+            try:
+                if self.query_one("#form-overlay", expect_type=FormOverlay).is_open():
+                    return
+            except Exception:
+                pass
             if self._diff_mode() is not None:
                 return
             if not self._code_editor_available():
@@ -5131,14 +5226,14 @@ if TEXTUAL_AVAILABLE:
             # C2 兼容：保留旧斜杠命令入口，控制面命令触发交互面板
             hub = getattr(self, "control_hub", None)
             if hub is not None:
-                if name == "theme" and args.strip() not in ("", "list", "import", "gui"):
-                    target = args.strip().split()[0]
-                    if target in THEME_ORDER:
-                        self.theme = target
-                        self.prefs.set("theme", target)
+                raw_theme_arg = args.strip()
+                if name == "theme" and raw_theme_arg.lower() not in ("", "list", "import", "gui"):
+                    target = raw_theme_arg
+                    ok = self._apply_user_theme(target, persist=True)
+                    if ok:
+                        self._system(f"主题已切换：{self._current_theme_display_name()}")
                     else:
-                        self._apply_user_theme(target)
-                    self._system(f"主题已切换：{target}")
+                        self._error(f"未找到主题：{target}（已回落 obsidian）")
                     return
                 panel = hub.COMMAND_TO_PANEL.get(name)
                 if panel and _is_interactive_trigger(name, args):
@@ -5199,7 +5294,14 @@ if TEXTUAL_AVAILABLE:
             command_rows = [
                 ("/help", "帮助（分节卡片）"),
                 ("/keys", "快捷键速查浮层（同 F9 / Ctrl+G）"),
+                ("/setup", "4 步首启向导（模型 / 主题配置）"),
+                ("/theme", "主题与自定义样式面板（/theme <名称> 切换）"),
                 ("/model", "模型：切换 / 添加 / 测连 / 删除"),
+                ("/team", "Team Agent 多模型协作面板"),
+                ("/link", "多端互联 Lix Link 面板"),
+                ("/budget", "四级预算与状态面板"),
+                ("/plugin", "插件与工具面板"),
+                ("/toasts", "通知中心（同 F8）"),
                 ("/think", "思考挡位：查看 / 切换 / 自定义标签"),
                 ("/plan", "模式：智能 / YOLO / 计划"),
                 ("/build", "批准 PLAN 并开始执行"),
@@ -5234,10 +5336,13 @@ if TEXTUAL_AVAILABLE:
                 ("/quit", "退出"),
             ]
             key_rows = [
+                ("Alt+P", "功能总控面板（全部图形化入口）"),
+                ("F7 / F8", "主题与样式面板 / 通知中心"),
                 ("F9 / Ctrl+G", "快捷键速查浮层（输入框内可用）"),
                 ("Alt+T / F5", "换主题（输入框内直接生效；t 仅输入框外可用）"),
                 ("F6", "右栏开关（宽窗停靠列 / 窄窗浮层抽屉）"),
                 ("Ctrl+P", "命令面板"),
+                ("面板内 R / D", "重命名会话 / 删除会话·主题·模型（带确认框）"),
                 ("F2", "换模型"),
                 ("F3", "历史输入"),
                 ("F4", "工具折叠"),
@@ -6642,69 +6747,216 @@ if TEXTUAL_AVAILABLE:
         #  控制面交互骨架（GUI 感 / 点击+键盘双通道 / 主题开放）
         # ═══════════════════════════════════════════════════════════
 
+        @staticmethod
+        def _is_dark_color(color_str: str) -> bool:
+            """根据背景色亮度判断深色/浅色主题，解析失败默认深色。"""
+            s = str(color_str or "").strip()
+            r = g = b = 0
+            try:
+                if s.startswith("#"):
+                    hx = s[1:]
+                    if len(hx) == 3:
+                        r, g, b = (int(c * 2, 16) for c in hx)
+                    elif len(hx) == 6:
+                        r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+                    else:
+                        return True
+                else:
+                    m = re.match(r"^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$", s, re.IGNORECASE)
+                    if not m:
+                        return True
+                    r, g, b = (int(x) for x in m.groups())
+                luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+                return luma < 0.5
+            except Exception:
+                return True
+
+        def _current_theme_display_name(self) -> str:
+            """把内部 Textual theme 名（ASCII slug 或内置名）还原为用户可读显示名。"""
+            cur = getattr(self, "theme", "obsidian") or "obsidian"
+            return getattr(self, "_theme_slug_to_name", {}).get(cur, cur)
+
         def _apply_user_theme_registration(self):
-            """把用户导入的主题注册为 Textual Theme（内置三主题不变）。"""
+            """把 A 结构化 JSON 与 B Textual CSS 用户主题统一注册为 Textual Theme。
+
+            所有自定义主题用合法且唯一的 ASCII slug 注册，缺省变量继承内置 obsidian 兜底，
+            同时维护 显示名 ↔ 内部 slug 双向映射。
+            """
             reg = getattr(self, "_user_themes", None)
             if reg is None:
                 return
+            self._theme_name_to_slug = {}
+            self._theme_slug_to_name = {}
+            base_vars = {k: v for k, v in _THEME_SPECS["obsidian"].items() if k != "logo-grad"}
             for t in reg.list():
-                if t.kind != "structured":
+                if t.kind not in ("structured", "css"):
                     continue
+                merged = dict(base_vars)
+                raw_data = dict(t.data or {})
+                for k, v in raw_data.items():
+                    if k in ("font", "font-size", "spacing", "radius"):
+                        continue
+                    key = "accent2" if k == "accent-2" else k
+                    merged[key] = v
+                # 关联语义色在用户未显式指定时保持视觉协调
+                if "accent" in raw_data and "border-focus" not in raw_data:
+                    merged["border-focus"] = merged["accent"]
+                if "text" in raw_data and "ai" not in raw_data:
+                    merged["ai"] = merged["text"]
+                slug = t.slug
+                is_dark = self._is_dark_color(merged.get("bg", "#06080b"))
                 try:
                     self.register_theme(Theme(
-                        name=t.name,
-                        primary=t.data.get("accent", "#7aa2f7"),
-                        background=t.data.get("bg", "#12141a"),
-                        foreground=t.data.get("text", "#e6e8ee"),
-                        dark=True,
-                        variables={k: v for k, v in t.data.items()},
+                        name=slug,
+                        primary=merged.get("accent", "#5eead4"),
+                        secondary=merged.get("accent2", "#38bdf8"),
+                        accent=merged.get("accent", "#5eead4"),
+                        background=merged.get("bg", "#06080b"),
+                        surface=merged.get("bg-light", "#0a0e14"),
+                        panel=merged.get("bg-light", "#0a0e14"),
+                        foreground=merged.get("text", "#c7d5e6"),
+                        error=merged.get("error", "#f87171"),
+                        warning=merged.get("warning", "#fbbf24"),
+                        success=merged.get("success", "#4ade80"),
+                        dark=is_dark,
+                        variables=merged,
                     ))
+                    self._theme_name_to_slug[t.name] = slug
+                    self._theme_slug_to_name[slug] = t.name
                 except Exception:
                     pass
 
-        def _apply_user_theme(self, name: str):
-            """切换主题：A 结构化直接切；B Textual CSS 追加 base CSS 变量覆盖。"""
-            reg = getattr(self, "_user_themes", None)
-            t = reg.get(name) if reg else None
-            if t is None or t.kind == "structured":
-                self.theme = name
-                self.prefs.set("theme", name)
-                return
-            # B 样式：先回内置基础主题，再套用隔离后的 CSS 覆盖层
-            self.theme = str(self.prefs.get("theme", "obsidian") or "obsidian")
-            if self.theme not in THEME_ORDER:
-                self.theme = "obsidian"
-            try:
-                # 仅把用户 CSS 里的 $var 声明应用到运行时变量，不执行任意代码
-                self._user_css = t.css
-                self.theme = name if name in THEME_ORDER else self.theme
-                # 解析 :root / $var 覆盖到 get_css_variables 后刷新
+        def _apply_user_theme(self, name: str, persist: bool = True) -> bool:
+            """统一应用内置主题或 A/B 自定义主题（支持显示名与内部 slug），缺省回落 obsidian。"""
+            target = str(name or "").strip() or "obsidian"
+            if target in THEME_ORDER:
+                self.theme = target
                 self._active = dict(self.get_css_variables())
-                for m in re.finditer(r"\$([\w-]+)\s*:\s*([^;]+);", t.css):
-                    k, v = m.group(1).lower(), m.group(2).strip()
-                    if k in self._active:
-                        self._active[k] = v
-                self.refresh_css(animate=False)
-                self._refresh_theme_views()
-                self.prefs.set("theme", name)
+                if persist:
+                    self.prefs.set("theme", target)
+                return True
+
+            reg = getattr(self, "_user_themes", None)
+            t = (reg.get(target) or reg.get_by_slug(target)) if reg else None
+            if t is None and reg is not None:
+                reg.reload()
+                t = reg.get(target) or reg.get_by_slug(target)
+                if t is not None:
+                    self._apply_user_theme_registration()
+
+            if t is not None:
+                if t.slug not in getattr(self, "available_themes", {}):
+                    self._apply_user_theme_registration()
+                try:
+                    self.theme = t.slug
+                    self._active = dict(self.get_css_variables())
+                    if persist:
+                        self.prefs.set("theme", t.name)
+                    return True
+                except Exception:
+                    pass
+
+            # 未知或已删除主题：安全回落 obsidian
+            self.theme = "obsidian"
+            self._active = dict(self.get_css_variables())
+            if persist or str(self.prefs.get("theme", "") or "") == target:
+                self.prefs.set("theme", "obsidian")
+            return False
+
+        def _close_other_overlays(self, keep: Optional[str] = None):
+            """保证任一时刻最多只有一个覆盖层打开，避免不同 layer 叠加抢焦点。"""
+            if keep != "form":
+                try:
+                    ov = self.query_one("#form-overlay", expect_type=FormOverlay)
+                    if ov.is_open():
+                        ov.close(None, None, silent=True)
+                except Exception:
+                    pass
+            if keep != "pal":
+                try:
+                    pal = self.query_one("#pal-overlay", expect_type=CommandPalette)
+                    if pal.is_open():
+                        pal.close(None, silent=True)
+                except Exception:
+                    pass
+            if keep != "keys":
+                try:
+                    kov = self.query_one("#keys-overlay")
+                    if kov.display:
+                        kov.display = False
+                        kov.styles.display = "none"
+                except Exception:
+                    pass
+
+        def _is_any_overlay_open(self) -> bool:
+            try:
+                if self.query_one("#form-overlay", expect_type=FormOverlay).is_open():
+                    return True
+            except Exception:
+                pass
+            try:
+                if self.query_one("#pal-overlay", expect_type=CommandPalette).is_open():
+                    return True
+            except Exception:
+                pass
+            return self._keys_overlay_open()
+
+        def _update_toast_bar_live(self, text: str):
+            """实时刷新底部非模态通知条（不重复写入 ToastCenter 历史，不遮挡输入框）。"""
+            if self._is_any_overlay_open():
+                return
+            try:
+                bar = self.query_one("#toast-bar", expect_type=Static)
+                bar.update(f"{text[:96]}  [点击/Esc 关闭 · F8 全部]")
+                bar.display = True
             except Exception:
                 pass
 
+        def _dismiss_toast(self):
+            """一键隐藏通知条并清理自动隐藏定时器。"""
+            timer = getattr(self, "_toast_timer", None)
+            self._toast_timer = None
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+            try:
+                bar = self.query_one("#toast-bar", expect_type=Static)
+                bar.display = False
+                bar.update("")
+            except Exception:
+                pass
+
+        def action_dismiss_toast(self):
+            self._dismiss_toast()
+
         def _toast(self, text: str, level: str = "info", action: Optional[str] = None,
-                   progress: Optional[float] = None):
-            """非模态通知 + 进度（F2），不打断对话流。"""
+                   progress: Optional[float] = None, auto_hide: float = 6.0):
+            """非模态文字通知（F2），不输出虚假静态百分比，不阻塞输入区，支持定时自动隐藏。"""
             hub = getattr(self, "control_hub", None)
             if hub is None:
                 return
             hub.toasts.push(text, level=level, action=action, progress=progress)
+            old_timer = getattr(self, "_toast_timer", None)
+            self._toast_timer = None
+            if old_timer is not None:
+                try:
+                    old_timer.stop()
+                except Exception:
+                    pass
             try:
                 bar = self.query_one("#toast-bar", expect_type=Static)
-                last = hub.toasts.list(1)[-1]
-                prog = f" [{last.progress:.0f}%]" if last.progress is not None else ""
-                bar.update(f"通知 · {text[:100]}{prog}  (F8 查看全部)")
-                bar.display = True
+                bar.update(f"通知 · {str(text)[:96]}  [点击/Esc 关闭 · F8 全部]")
+                if not self._is_any_overlay_open():
+                    bar.display = True
             except Exception:
                 pass
+            if auto_hide and auto_hide > 0 and getattr(self, "is_mounted", False):
+                try:
+                    self._toast_timer = self.set_timer(auto_hide, self._dismiss_toast)
+                except Exception:
+                    pass
 
         def _tick_toast(self):
             hub = getattr(self, "control_hub", None)
@@ -6712,9 +6964,110 @@ if TEXTUAL_AVAILABLE:
                 return
             try:
                 bar = self.query_one("#toast-bar", expect_type=Static)
-                bar.display = bool(hub.toasts.list(1))
+                if not hub.toasts.list(1):
+                    bar.display = False
             except Exception:
                 pass
+
+        def on_click(self, event):
+            """点击底部 #toast-bar 一键关闭通知条。"""
+            wid = (getattr(getattr(event, "widget", None), "id", None)
+                   or getattr(getattr(event, "control", None), "id", None))
+            if wid == "toast-bar":
+                event.prevent_default()
+                event.stop()
+                self._dismiss_toast()
+
+        def _open_onboarding_step(self, step: int, reset: bool = False):
+            """F3 多步骤首启向导（复用 FormOverlay，不使用 ModalScreen）。"""
+            hub = getattr(self, "control_hub", None)
+            if hub is None:
+                return
+            if reset or not isinstance(getattr(self, "_onboarding_state", None), dict):
+                _models, cur_model, _themes, cur_theme = hub.onboarding_candidates()
+                self._onboarding_state = {"model": cur_model, "theme": cur_theme}
+            spec = hub.onboarding_step_spec(step, self._onboarding_state)
+            try:
+                pal = self.query_one("#pal-overlay", expect_type=CommandPalette)
+                if pal.is_open():
+                    pal.close(None)
+            except Exception:
+                pass
+            try:
+                self.query_one("#form-overlay", expect_type=FormOverlay).open(
+                    spec, lambda vals, act: self._on_onboarding_step(step, vals, act))
+            except Exception as e:
+                self._error(f"打开首启向导失败: {e}")
+
+        def _apply_onboarding_model(self, chosen_model: str) -> bool:
+            """通过已有模型设置接口切换并持久化默认模型（绝不发明落盘格式或碰真实密钥）。"""
+            name = (chosen_model or "").strip()
+            if not name:
+                return False
+            eng = getattr(self.cli, "current_engine", None)
+            try:
+                if eng is not None and hasattr(eng, "set_registry_model") and eng.set_registry_model(name):
+                    return True
+            except Exception:
+                pass
+            try:
+                from . import model_registry
+                if model_registry.get_model(name) is not None and model_registry.set_current(name):
+                    return True
+            except Exception:
+                pass
+            try:
+                if self.bridge.switch_engine(name):
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def _on_onboarding_step(self, step: int, values: Optional[Dict[str, str]],
+                                action: Optional[str]):
+            hub = getattr(self, "control_hub", None)
+            if hub is None:
+                return
+            models, cur_model, themes, cur_theme = hub.onboarding_candidates()
+            state = dict(getattr(self, "_onboarding_state", None)
+                         or {"model": cur_model, "theme": cur_theme})
+            if isinstance(values, dict):
+                if step == 2:
+                    state["model"] = hub.resolve_onboarding_choice(
+                        values.get("model", ""), models, state.get("model") or cur_model)
+                elif step == 3:
+                    state["theme"] = hub.resolve_onboarding_choice(
+                        values.get("theme", ""), themes, state.get("theme") or cur_theme)
+            self._onboarding_state = state
+
+            if action in ("cancel", "skip", None):
+                self.prefs.set("onboarded", True)
+                self._onboarding_state = None
+                self._toast("已跳过首启向导（随时可输入 /setup 重新进入）", "info")
+                return
+            if action in ("prev", "back"):
+                self._open_onboarding_step(max(1, step - 1), reset=False)
+                return
+            if step < 4 and action in ("next", "submit"):
+                self._open_onboarding_step(step + 1, reset=False)
+                return
+
+            # 第 4 步完成：应用并持久化所选主题与模型，标记 onboarded=True
+            chosen_theme = state.get("theme") or "obsidian"
+            chosen_model = (state.get("model") or "").strip()
+            self._apply_user_theme(chosen_theme, persist=True)
+            if chosen_model:
+                self._apply_onboarding_model(chosen_model)
+            self.prefs.set("onboarded", True)
+            self._onboarding_state = None
+            try:
+                self._update_header()
+                self._update_footer()
+                self._update_sidebar()
+            except Exception:
+                pass
+            disp_theme = self._current_theme_display_name()
+            self._toast(f"首启向导完成：模型 {chosen_model or '默认'} · 主题 {disp_theme}", "success")
 
         def open_control(self, panel_id: str):
             """统一控制面入口：列表型复用 CommandPalette，表单/向导/确认走 FormOverlay。"""
@@ -6728,6 +7081,9 @@ if TEXTUAL_AVAILABLE:
             }
             if panel_id in gui_map:
                 panel_id = gui_map[panel_id]
+            if panel_id == "onboarding":
+                self._open_onboarding_step(1, reset=True)
+                return
             if panel_id == "palette":
                 self.action_command_palette()
                 return
@@ -6757,18 +7113,24 @@ if TEXTUAL_AVAILABLE:
                 return
             pal = self.query_one(CommandPalette)
             if pal.is_open():
-                pal.close(None)
+                pal.close(None, silent=True)
             pkeys = {}
+            pguards = {}
             for key, fn in hub.panel_keys(panel_id).items():
                 def _mk(f=fn):
                     def _cb(cur):
                         self._on_panel_shortcut(panel_id, f(cur))
                     return _cb
+                def _mg(f=fn):
+                    def _gd(cur):
+                        return f(cur) is not None
+                    return _gd
                 pkeys[key] = _mk()
+                pguards[key] = _mg()
             pal.open(items, lambda pick: self._on_panel_pick(panel_id, pick),
-                     title=panel_id, keys=pkeys,
+                     title=panel_id, keys=pkeys, key_guards=pguards,
                      placeholder="搜索 / ↑↓ 选择 / Enter 执行 / 点击行直达…",
-                     hint="↑↓ 或点击选择 · Enter 执行 · Esc 关闭")
+                     hint="↑↓ 或点击选择 · Enter 执行 · R 重命名 / D 删除 · Esc 关闭")
 
         def _on_panel_pick(self, panel_id: str, pick):
             hub = getattr(self, "control_hub", None)
@@ -6783,6 +7145,29 @@ if TEXTUAL_AVAILABLE:
                 return
             if panel_id == "main" and kind == "act":
                 self.open_control(payload)
+                return
+            if kind == "act" and payload == "toasts_clear":
+                hub.toasts.clear()
+                self._dismiss_toast()
+                return
+            if kind == "theme":
+                ok = self._apply_user_theme(payload, persist=True)
+                msg = (f"主题已切换：{self._current_theme_display_name()}"
+                       if ok else f"未找到主题：{payload}（已回落 obsidian）")
+                self._system(msg)
+                self._toast(msg, "success" if ok else "warn", "themes")
+                return
+            if kind == "model":
+                self._switch_model(payload)
+                self._toast(f"已切换模型：{payload}", "success", "model_panel")
+                return
+            if kind == "session":
+                self._tui_resume(payload)
+                self._toast(f"已恢复会话：{payload}", "info", "sessions")
+                return
+            if kind == "workspace":
+                self._tui_chat(payload)
+                self._toast(f"已切换工作区：{payload}", "info", "workspaces")
                 return
             msg, nxt = hub.act(panel_id, kind, payload)
             if msg:
@@ -6814,15 +7199,55 @@ if TEXTUAL_AVAILABLE:
 
         def _on_form_done(self, panel_id: str, values, action):
             hub = getattr(self, "control_hub", None)
-            if hub is None or values is None:
+            if hub is None or values is None or action == "cancel":
                 return
+            deleted_name = (
+                unicodedata.normalize("NFC", (values.get("payload") or "").strip())
+                if panel_id == "confirm_delete_theme" else ""
+            )
+            reg = getattr(self, "_user_themes", None)
+            deleted_theme = ((reg.get(deleted_name) or reg.get_by_slug(deleted_name))
+                             if (deleted_name and reg is not None) else None)
+            canonical_name = deleted_theme.name if deleted_theme is not None else deleted_name
+            deleted_slug = (deleted_theme.slug if deleted_theme is not None
+                            else self._theme_name_to_slug.get(deleted_name))
+            cur_disp = unicodedata.normalize("NFC", self._current_theme_display_name())
+            pref_theme = unicodedata.normalize("NFC", str(self.prefs.get("theme", "") or ""))
+            was_active_theme = bool(deleted_name) and (
+                cur_disp in (deleted_name, canonical_name)
+                or pref_theme in (deleted_name, canonical_name)
+                or self.theme == deleted_name
+                or (deleted_slug is not None and self.theme == deleted_slug)
+            )
+
             msg = hub.submit(panel_id, values, action or "submit")
             if msg:
                 self._system(msg)
-                self._toast(msg, "success" if "失败" not in msg and "错误" not in msg else "error")
-            if action in ("submit", "confirm_ok"):
-                if panel_id in ("model_form", "theme_import_json",
-                                "theme_import_css", "remote_bridge"):
+                is_err = any(k in msg for k in ("失败", "错误", "拒绝", "不能", "缺少", "不支持", "非法", "超过", "为空"))
+                self._toast(msg, "error" if is_err else "success")
+            if action in ("submit", "confirm_ok", "bridge_start", "bridge_stop"):
+                if panel_id in ("theme_import_json", "theme_import_css"):
+                    if getattr(self, "_user_themes", None) is not None:
+                        self._user_themes.reload()
+                    self._apply_user_theme_registration()
+                    imported_name = (values.get("name") or "").strip()
+                    if "已导入" in msg and imported_name:
+                        self._apply_user_theme(imported_name, persist=True)
+                elif panel_id == "confirm_delete_theme":
+                    if "已删除主题" in msg:
+                        if was_active_theme:
+                            self.theme = "obsidian"
+                            self._active = dict(self.get_css_variables())
+                            self.prefs.set("theme", "obsidian")
+                        if deleted_slug and hasattr(self, "unregister_theme"):
+                            try:
+                                self.unregister_theme(deleted_slug)
+                            except Exception:
+                                pass
+                        if getattr(self, "_user_themes", None) is not None:
+                            self._user_themes.reload()
+                        self._apply_user_theme_registration()
+                elif panel_id in ("model_form", "remote_bridge"):
                     self._apply_user_theme_registration()
                 if panel_id.startswith("confirm_") or panel_id == "session_rename":
                     refresh = {
@@ -6848,8 +7273,8 @@ if TEXTUAL_AVAILABLE:
             self.open_control("toasts")
 
         def action_onboarding(self):
-            """/setup：首启引导。"""
-            self.open_control("onboarding")
+            """/setup：多步骤首启向导。"""
+            self._open_onboarding_step(1, reset=True)
 
         def on_button_pressed(self, event):
             """顶栏 GUI 按钮与表单按钮统一入口。"""
@@ -6867,6 +7292,10 @@ if TEXTUAL_AVAILABLE:
             if bid in mapping:
                 event.prevent_default()
                 event.stop()
+                try:
+                    event.button.remove_class("-active")
+                except Exception:
+                    pass
                 self.open_control(mapping[bid])
 
         def action_toggle_plan(self):
@@ -6927,10 +7356,19 @@ if TEXTUAL_AVAILABLE:
             if self.is_generating:
                 if self._cancel_event is not None:
                     self._cancel_event.set()
+                self._cancelled_turn = True
                 self._remove_thinking()
                 self._remove_typing_indicator()
                 self._system("已取消（当前轮结束后停止，输出不入流）")
+                self._toast("已取消生成", "warn", auto_hide=4.0)
                 self.is_generating = False
+                return
+            try:
+                bar = self.query_one("#toast-bar", expect_type=Static)
+                if bar.display:
+                    self._dismiss_toast()
+            except Exception:
+                pass
 
         # ── leader chord（opencode ctrl+x 前缀体系）──
 

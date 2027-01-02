@@ -14,11 +14,13 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,6 +41,11 @@ DEFAULTS: Dict[str, Any] = {
 def prefs_path(data_dir: Optional[str] = None) -> str:
     root = data_dir or os.path.join(str(Path.home()), ".lix")
     return os.path.join(root, "tui_prefs.json")
+
+
+def themes_dir(data_dir: Optional[str] = None) -> str:
+    root = data_dir or os.path.join(str(Path.home()), ".lix")
+    return os.path.join(root, "themes")
 
 
 class LayoutPrefs:
@@ -172,10 +179,83 @@ STRUCTURED_KEYS = frozenset({
 })
 
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$|^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$")
-# B Textual CSS 安全隔离：禁 @import / url( / 外部访问 / 危险指令
+_COLOR_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_COLOR_RGB_RE = re.compile(r"^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$", re.IGNORECASE)
+# B Textual CSS 安全隔离：禁 @import / url( / data: / 外部访问 / 脚本 / 全局覆写
 CSS_FORBIDDEN = re.compile(
-    r"@import|url\s*\(|expression\s*\(|javascript:|file:|</|>\s*script|"
-    r"@plugin|@load|screen\s*\{|app\s*\{", re.IGNORECASE)
+    r"@import|url\s*\(|expression\s*\(|javascript:|data:|file:|"
+    r"<\s*script|</|>\s*script|@plugin|@load|screen\s*\{|app\s*\{",
+    re.IGNORECASE,
+)
+
+# B 类 CSS 白名单颜色变量及别名映射（映射到 Textual Theme / Lix CSS 变量名）
+CSS_COLOR_ALIASES: Dict[str, str] = {
+    "background": "bg",
+    "panel": "bg-light",
+    "surface": "bg-light",
+    "foreground": "text",
+    "primary": "accent",
+    "secondary": "accent2",
+    "accent-2": "accent2",
+}
+
+CSS_ALLOWED_COLOR_VARS = frozenset({
+    "bg", "bg-light", "bg-dark", "bg-input",
+    "border", "border-focus", "border-strong",
+    "text", "text-dim", "text-muted",
+    "accent", "accent2",
+    "success", "warning", "error",
+    "user", "ai", "tool", "tool-err",
+    "code-bg", "glow", "thinking", "welcome-accent", "black",
+    "cmd", "link", "status", "label", "icon", "faint",
+})
+
+_NAME_FORBIDDEN_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_CSS_VAR_DECL_RE = re.compile(r"(?:\$|--)([a-zA-Z][\w-]*)\s*:\s*([^;{}\n]+)\s*;")
+
+
+def theme_slug(name: str) -> str:
+    """将用户主题显示名（支持中文/空格）映射为合法且唯一的 ASCII Textual 主题名。"""
+    norm = unicodedata.normalize("NFC", str(name or "").strip())
+    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:8]
+    return f"custom-{digest}"
+
+
+def is_valid_color(val: str) -> bool:
+    """严格校验 #RGB / #RRGGBB / rgb(0..255, 0..255, 0..255) 颜色格式。"""
+    s = str(val or "").strip()
+    if _COLOR_HEX_RE.match(s):
+        return True
+    m = _COLOR_RGB_RE.match(s)
+    if m:
+        return all(0 <= int(g) <= 255 for g in m.groups())
+    return False
+
+
+def parse_css_theme_vars(raw: str) -> Dict[str, str]:
+    """安全隔离解析 B 类 Textual CSS 中的白名单颜色变量（$var / --var）。
+
+    先于注释剥离前执行危险指令检测；仅提取白名单颜色变量并做 hex/rgb 校验。
+    """
+    if not isinstance(raw, str):
+        raise ValueError("CSS 内容必须为文本")
+    hit = CSS_FORBIDDEN.search(raw)
+    if hit:
+        raise ValueError(f"安全隔离拒绝危险指令: {hit.group(0)[:40]}")
+    cleaned = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
+    hit_cleaned = CSS_FORBIDDEN.search(cleaned)
+    if hit_cleaned:
+        raise ValueError(f"安全隔离拒绝危险指令: {hit_cleaned.group(0)[:40]}")
+    out: Dict[str, str] = {}
+    for m in _CSS_VAR_DECL_RE.finditer(cleaned):
+        raw_key = m.group(1).lower()
+        key = CSS_COLOR_ALIASES.get(raw_key, raw_key)
+        if key not in CSS_ALLOWED_COLOR_VARS:
+            continue
+        val = m.group(2).strip()
+        if is_valid_color(val):
+            out[key] = val
+    return out
 
 
 @dataclass
@@ -186,13 +266,19 @@ class CustomTheme:
     data: Dict[str, str] = field(default_factory=dict)
     css: str = ""
     description: str = ""
+    slug: str = ""
+
+    def __post_init__(self):
+        self.name = unicodedata.normalize("NFC", str(self.name or "").strip())
+        if not self.slug:
+            self.slug = theme_slug(self.name)
 
 
 class ThemeRegistry:
     """用户主题导入、校验、持久化。内置三主题永不修改、可被用户主题覆盖名禁止。"""
 
     def __init__(self, user_dir: Optional[str] = None):
-        self.user_dir = user_dir or os.path.join(str(Path.home()), ".lix", "themes")
+        self.user_dir = user_dir or themes_dir()
         self._themes: Dict[str, CustomTheme] = {}
         self.reload()
 
@@ -202,9 +288,9 @@ class ThemeRegistry:
             os.makedirs(self.user_dir, exist_ok=True)
             for fn in sorted(os.listdir(self.user_dir)):
                 path = os.path.join(self.user_dir, fn)
-                if fn.endswith(".json"):
-                    self.import_file(path)
-                elif fn.endswith(".tcss"):
+                if not os.path.isfile(path):
+                    continue
+                if fn.endswith((".json", ".tcss", ".css")):
                     self.import_file(path)
         except Exception:
             pass
@@ -214,25 +300,39 @@ class ThemeRegistry:
         return list(self._themes.values())
 
     def get(self, name: str) -> Optional[CustomTheme]:
-        return self._themes.get(name)
+        key = unicodedata.normalize("NFC", str(name or "").strip())
+        return self._themes.get(key)
+
+    def get_by_slug(self, slug: str) -> Optional[CustomTheme]:
+        target = str(slug or "").strip()
+        for t in self._themes.values():
+            if t.slug == target:
+                return t
+        return None
 
     def validate_name(self, name: str) -> Tuple[bool, str]:
-        if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}", name):
-            return False, "主题名只能含字母/数字/_/./-，长度 1~41"
-        if name in BUILTIN_THEMES:
-            return False, f"不能覆盖内置主题 {name}"
+        s = unicodedata.normalize("NFC", str(name or "").strip())
+        if not s or len(s) > 40:
+            return False, "主题名不能为空且长度不超过 40"
+        if s.lower() in BUILTIN_THEMES:
+            return False, f"不能覆盖内置主题 {s}"
+        if s.startswith(".") or ".." in s or _NAME_FORBIDDEN_RE.search(s):
+            return False, "主题名不能包含路径分隔符、控制字符或以点开头"
+        if not any(ch.isalnum() for ch in s):
+            return False, "主题名至少包含一个字母、数字或汉字"
         return True, ""
 
     def import_file(self, path: str) -> Tuple[bool, str]:
-        """导入 .json（A 结构化）或 .tcss（B Textual CSS），返回 (ok, msg)。"""
+        """导入 .json（A 结构化）或 .tcss/.css（B Textual CSS），返回 (ok, msg)。"""
         try:
             with open(path, "r", encoding="utf-8") as f:
                 raw = f.read()
-            if path.endswith(".json"):
-                return self.import_structured(raw, os.path.basename(path)[:-5], path)
-            if path.endswith(".tcss") or path.endswith(".css"):
-                return self.import_css(raw, os.path.basename(path).rsplit(".", 1)[0], path)
-            return False, "仅支持 .json（结构化样式）或 .tcss（Textual CSS）"
+            base = unicodedata.normalize("NFC", os.path.basename(path))
+            if base.endswith(".json"):
+                return self.import_structured(raw, base[:-5], path)
+            if base.endswith(".tcss") or base.endswith(".css"):
+                return self.import_css(raw, base.rsplit(".", 1)[0], path)
+            return False, "仅支持 .json（结构化样式）或 .tcss/.css（Textual CSS）"
         except Exception as e:
             return False, f"读取主题失败: {type(e).__name__}: {str(e)[:120]}"
 
@@ -243,6 +343,7 @@ class ThemeRegistry:
             return False, f"JSON 解析失败: {str(e)[:120]}"
         if not isinstance(obj, dict):
             return False, "结构化样式顶层必须是对象"
+        name = unicodedata.normalize("NFC", str(name or "").strip())
         ok, msg = self.validate_name(name)
         if not ok:
             return False, msg
@@ -258,33 +359,38 @@ class ThemeRegistry:
             if key in ("font", "font-size", "spacing", "radius"):
                 if not s or len(s) > 80:
                     return False, f"变量 {k} 取值非法"
-            elif not COLOR_RE.match(s):
+            elif not is_valid_color(s):
                 return False, f"变量 {k} 需为 #RGB/#RRGGBB/rgb(r,g,b)，实际: {s[:40]}"
             data[key] = s
         meta = obj.get("meta") or {}
         theme = CustomTheme(name=name, kind="structured", source=source, data=data,
-                            description=str(meta.get("description", ""))[:200])
+                            description=str(meta.get("description", ""))[:200],
+                            slug=theme_slug(name))
         self._themes[name] = theme
         return True, f"已导入结构化主题 {name}（{len(data)} 项）"
 
     def import_css(self, raw: str, name: str, source: str = "") -> Tuple[bool, str]:
+        name = unicodedata.normalize("NFC", str(name or "").strip())
         ok, msg = self.validate_name(name)
         if not ok:
             return False, msg
         if len(raw) > 64 * 1024:
             return False, "CSS 超过 64KB 上限"
-        hit = CSS_FORBIDDEN.search(raw)
-        if hit:
-            return False, f"安全隔离拒绝危险指令: {hit.group(0)[:40]}"
-        if "{" not in raw or "}" not in raw:
-            return False, "CSS 内容为空或无规则块"
-        # 仅允许 SCREEN/CSS 变量及控件样式选择器，禁止全局 App/Screen 覆写
-        theme = CustomTheme(name=name, kind="css", source=source, css=raw)
+        try:
+            extracted = parse_css_theme_vars(raw)
+        except ValueError as e:
+            return False, str(e)
+        has_block = ("{" in raw and "}" in raw)
+        if not extracted and not has_block:
+            return False, "CSS 内容为空或无有效颜色变量/规则块"
+        theme = CustomTheme(name=name, kind="css", source=source,
+                            data=extracted, css=raw, slug=theme_slug(name))
         self._themes[name] = theme
-        return True, f"已导入 Textual CSS 主题 {name}（{len(raw)} 字节，隔离校验通过）"
+        return True, f"已导入 Textual CSS 主题 {name}（提取 {len(extracted)} 项颜色变量，隔离校验通过）"
 
     def save_upload(self, name: str, content: str, kind: str) -> Tuple[bool, str]:
         """把用户粘贴的内容落盘到用户主题目录并导入。"""
+        name = unicodedata.normalize("NFC", str(name or "").strip())
         ext = ".tcss" if kind == "css" else ".json"
         ok, msg = (self.import_css(content, name) if kind == "css"
                    else self.import_structured(content, name))
@@ -301,10 +407,27 @@ class ThemeRegistry:
             return False, f"主题已临时加载但保存失败: {str(e)[:80]}"
         return True, msg
 
+    def delete(self, name: str) -> Tuple[bool, str]:
+        """删除自定义主题文件并刷新缓存；禁止删除内置主题。"""
+        key = unicodedata.normalize("NFC", str(name or "").strip())
+        if key.lower() in BUILTIN_THEMES:
+            return False, f"不能删除内置主题 {key}"
+        t = self._themes.get(key) or self.get_by_slug(key)
+        if t is None:
+            return False, f"删除主题失败：未找到 {key}"
+        if t.source and os.path.isfile(t.source):
+            try:
+                os.remove(t.source)
+            except OSError as e:
+                return False, f"删除主题失败: {str(e)[:100]}"
+        self._themes.pop(t.name, None)
+        self.reload()
+        return True, f"已删除主题 {t.name}"
+
     def css_variables(self, name: str) -> Dict[str, str]:
-        """A 结构化主题转为 Textual 变量表；无则空。"""
-        t = self._themes.get(name)
-        if not t or t.kind != "structured":
+        """将 A/B 自定义主题提取的变量转为 $var 映射；无则空。"""
+        t = self.get(name) or self.get_by_slug(name)
+        if not t or not t.data:
             return {}
         return {("$" + k if not k.startswith("$") else k): v for k, v in t.data.items()}
 
