@@ -703,7 +703,7 @@ resolve_budget(config.json "lix.budget" 块, --budget-session/--budget-task/
 |---|---|
 | config.json | `lix.budget.{session_budget_sec, task_budget_sec, turn_budget_sec, tool_budget_sec, warn_before_sec}` |
 | CLI | `--budget-session N --budget-task N --budget-turn N --budget-tool N`（秒） |
-| env | `LIX_BUDGET_SESSION / LIX_BUDGET_TASK / LIX_BUDGET_TURN / LIX_BUDGET_TOOL` |
+| env | `LIX_BUDGET_SESSION / LIX_BUDGET_TASK / LIX_BUDGET_TURN / LIX_BUDGET_TOOL`；`LIX_CWD`（通用工作目录覆盖，不设保持启动目录；评测与用户同一默认） |
 | 关闭 | 任一级设 0；`LIX_BUDGET_DISABLED=1` 全关（回到 9.x 无守卫行为，显式 opt-out） |
 
 ---

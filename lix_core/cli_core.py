@@ -122,6 +122,9 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
     def process_thinking_response(self, response):
         """处理深度思考AI返回的内容, 分离思考和回复内容"""
+        if response is None:
+            # 上游 FC 轮 content=null 时引擎可能返回 None，不当作普通回答崩溃
+            return ""
         try:
             response_data = self._loads_json(response)
             if isinstance(response_data, dict) and response_data.get('action') == 'use_tool':
@@ -1983,6 +1986,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         不打印横幅与用户 ID，结果走 stdout，错误走 stderr。
         """
         import uuid
+        from .config import apply_workdir
+        apply_workdir()
         self.headless = True
         self.user_id = str(uuid.getnode())
         # 非交互环境不需要桌面通知（会在后台线程弹窗/调用 notify-send）
@@ -2558,6 +2563,8 @@ def main():
     """主入口函数"""
     import time
     import sys
+    from .config import apply_workdir
+    apply_workdir()
 
     art_lines = [
         "█████████████████████████████████████████████████████████████████████████████████████████████████████",

@@ -26,6 +26,8 @@ class DisplayMixin:
 
     def _process_code_blocks(self, text):
         """处理包含""" """语法的文本，将代码块部分显示为红色"""
+        if text is None:
+            return ""
         pattern = r'(\"\"\".*?\"\"\")'
 
         def replace_match(match):

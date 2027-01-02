@@ -48,6 +48,25 @@ def data_dir() -> str:
     return fallback
 
 
+def apply_workdir():
+    """按通用配置 LIX_CWD 切换进程工作目录（评测与用户同一默认）。
+
+    不设置时保持启动目录不变，与 9.x 行为完全一致；设置且目录存在时，
+    file_manager / cmd_executor / office_tools 等所有工具均以该目录为相对路径基准。
+    """
+    target = (os.environ.get("LIX_CWD") or "").strip()
+    if not target:
+        return None
+    try:
+        if os.path.isdir(target):
+            os.chdir(os.path.realpath(target))
+            return os.getcwd()
+        logging.getLogger(__name__).warning("LIX_CWD 目录不存在，忽略: %s", target)
+    except OSError as e:
+        logging.getLogger(__name__).warning("切换 LIX_CWD 失败: %s", e)
+    return None
+
+
 def _env(name, default=""):
     return (os.environ.get(name) or "").strip() or default
 
