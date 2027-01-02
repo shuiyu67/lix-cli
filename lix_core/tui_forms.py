@@ -33,21 +33,22 @@ class FormOverlay(Vertical):
     }
     #form-box {
         width: 82;
-        max-width: 94%;
+        max-width: 96%;
         height: auto;
-        max-height: 90%;
+        max-height: 92%;
+        overflow-y: auto;
         background: $bg-light;
         border: solid $border-strong;
         padding: 1 2;
     }
-    #form-title { height: 2; color: $accent; text-style: bold; }
-    #form-sub { height: 2; color: $text-muted; }
+    #form-title { height: auto; min-height: 1; margin-bottom: 1; color: $accent; text-style: bold; }
+    #form-sub { height: auto; min-height: 2; max-height: 6; margin-bottom: 1; color: $text-muted; }
     .form-field-label { height: 1; color: $label; }
     .form-input { height: 1; border: none; background: $bg; padding: 0 1; margin: 0 0 1 0; }
     .form-input:focus { border: none; }
-    #form-buttons { height: 3; align: left middle; }
-    #form-buttons Button { min-width: 14; margin-right: 1; }
-    #form-msg { height: 2; color: $warning; }
+    #form-buttons { height: auto; min-height: 3; align: left middle; }
+    #form-buttons Button { min-width: 10; margin-right: 1; }
+    #form-msg { height: auto; min-height: 1; color: $warning; }
     """
 
     def __init__(self, **kwargs):
@@ -63,6 +64,7 @@ class FormOverlay(Vertical):
         self._slot_fields: List[PanelField] = []
         self._slot_buttons: List[Any] = []
         self._base_ids = ("#tui-header", "#gui-bar", "#app-container", "#input-area", "#status-bar")
+        self._toast_was_visible = False
 
     def compose(self):
         with Container(id="form-box"):
@@ -94,12 +96,29 @@ class FormOverlay(Vertical):
                 self.app.query_one(wid).display = not hide
             except Exception:
                 pass
+        try:
+            bar = self.app.query_one("#toast-bar")
+            if hide:
+                self._toast_was_visible = bool(bar.display)
+                bar.display = False
+            else:
+                if self._toast_was_visible and bool(getattr(bar, "content", "") or getattr(bar, "renderable", "")):
+                    bar.display = True
+                self._toast_was_visible = False
+        except Exception:
+            pass
 
     def is_open(self) -> bool:
         return self._open
 
     def open(self, spec: PanelSpec,
              on_done: Callable[[Optional[Dict[str, str]], Optional[str]], None]):
+        close_others = getattr(self.app, "_close_other_overlays", None)
+        if callable(close_others):
+            try:
+                close_others(keep="form")
+            except Exception:
+                pass
         self._spec = spec
         self._on_done = on_done
         self._open = True
@@ -138,6 +157,7 @@ class FormOverlay(Vertical):
 
         for i in range(MAX_BUTTONS):
             btn = self._buttons[i]
+            btn.remove_class("-active")
             if i < len(self._slot_buttons):
                 text, _aid = self._slot_buttons[i]
                 btn.label = text
@@ -157,19 +177,22 @@ class FormOverlay(Vertical):
                 pass
 
     def close(self, values: Optional[Dict[str, str]] = None,
-              action: Optional[str] = None):
+              action: Optional[str] = None, silent: bool = False):
         if not self._open:
             return
         self._open = False
         self.display = False
+        for btn in self._buttons:
+            btn.remove_class("-active")
         self._hide_base(False)
-        cb = self._on_done
+        cb = None if silent else self._on_done
         self._on_done = None
         self._spec = None
-        try:
-            self.app.query_one("#user-input").focus()
-        except Exception:
-            pass
+        if not silent:
+            try:
+                self.app.query_one("#user-input").focus()
+            except Exception:
+                pass
         if cb is not None:
             try:
                 cb(values, action)
@@ -177,13 +200,14 @@ class FormOverlay(Vertical):
                 pass
 
     def _values(self) -> Dict[str, str]:
-        vals = {f.name: (self._fields[i].value or "").strip()
-                for i, f in enumerate(self._slot_fields)}
+        vals: Dict[str, str] = {}
         if self._spec and getattr(self._spec, "hidden", None):
             vals.update(self._spec.hidden)
+        for i, f in enumerate(self._slot_fields):
+            vals[f.name] = (self._fields[i].value or "").strip()
         return vals
 
-    def _submit(self):
+    def _submit(self, action: str = "submit"):
         vals = self._values()
         for f in self._slot_fields:
             if f.required and not vals.get(f.name):
@@ -197,7 +221,14 @@ class FormOverlay(Vertical):
                 except Exception:
                     pass
                 return
-        self.close(vals, "submit")
+        self.close(vals, action)
+
+    def _primary_action(self) -> str:
+        if self._slot_buttons:
+            aid = self._slot_buttons[0][1]
+            if aid not in ("cancel", "prev", "back", "skip"):
+                return aid
+        return "submit"
 
     def on_button_pressed(self, event: Button.Pressed):
         if not self._open:
@@ -211,10 +242,12 @@ class FormOverlay(Vertical):
         if idx >= len(self._slot_buttons):
             return
         _label, aid = self._slot_buttons[idx]
-        if aid in ("submit", "confirm_ok", "ok", "apply", "save"):
-            self._submit()
+        if aid == "cancel":
+            self.close(None, "cancel")
+        elif aid in ("prev", "back", "skip", "bridge_stop"):
+            self.close(self._values(), aid)
         else:
-            self.close(None, aid)
+            self._submit(aid)
 
     def on_input_changed(self, event: Input.Changed):
         if not self._open:
@@ -232,17 +265,12 @@ class FormOverlay(Vertical):
             self.close(None, "cancel")
         elif event.key == "tab":
             event.prevent_default(); event.stop()
-            n = len(self._slot_fields)
-            if n > 0:
-                self._focus_idx = (self._focus_idx + 1) % n
+            focusables = (list(self._fields[:len(self._slot_fields)])
+                          + list(self._buttons[:len(self._slot_buttons)]))
+            if focusables:
+                self._focus_idx = (self._focus_idx + 1) % len(focusables)
                 try:
-                    self._fields[self._focus_idx].focus()
-                except Exception:
-                    pass
-            else:
-                self._btn_idx = (self._btn_idx + 1) % max(1, len(self._slot_buttons))
-                try:
-                    self._buttons[self._btn_idx].focus()
+                    focusables[self._focus_idx].focus()
                 except Exception:
                     pass
         elif event.key == "enter":
@@ -250,4 +278,4 @@ class FormOverlay(Vertical):
             focused = getattr(self.app, "focused", None)
             if isinstance(focused, Input):
                 event.prevent_default(); event.stop()
-                self._submit()
+                self._submit(self._primary_action())
