@@ -199,8 +199,8 @@ B3（多端扇出）      ──复用──> A2 预算语义与 C3 检查点语
 
 ### 4.1 开启方式与会话状态机
 
-- 开启方式（二选一，默认关闭）：`/team` 斜杠命令开启当前会话；配置文件 `lix.team.enabled: true` 或 `LIX_TEAM_ENABLED=1` 开启默认会话级 Team 模式。
-- 关闭：`/team off`，或将 `lix.team.enabled` 设为 false；关闭后所有会话回到 9.6.1 执行路径。
+- 开启方式：Team Agent 默认启用（`plugins_config.py` `ENABLE_TEAM_AGENT = True`，`/team` 命令族随插件加载直接可用，不隐藏）；进 TUI 后 `/team on` 启动四维探测并进入会话状态机。配置级 `lix.team.enabled` / `LIX_TEAM_ENABLED` 为 P2，当前未实现，不作为开启入口。
+- 关闭：`/team off`（或将 `ENABLE_TEAM_AGENT` 设为 False 并重启）；关闭后所有会话回到 9.6.1 单模型执行路径，角色 engine 全部销毁。
 - 状态机：`DISABLED → PROBING → MODEL_SELECT → ROLE_PLAN → ACTIVE`，旁路 `DEGRADED` 与 `DISABLED`。任何一步失败或用户取消均进入明确状态并输出原因，不允许静默停留。
 - 会话级参数（默认值均为产品默认）：`lix.team.max_models` 可配置、**无硬上限**（用户明确否决固定上限；护栏不变——每模型需自行配置凭据、四级预算照常生效、探测失败隔离不变）（DECISIONS.md #3）；`lix.team.probe_timeout_sec` 默认 8；`lix.team.probe_total_timeout_sec` 默认 15；`lix.team.enabled_models` 默认空（由用户选择写入会话，不自动修改 `current`）。
 
@@ -272,7 +272,7 @@ B3（多端扇出）      ──复用──> A2 预算语义与 C3 检查点语
 |------|-------|--------|----------|
 | 同轮工具执行 | `cli_core.py:1253` 串行 | 只读并发、写按冲突策略 | 无需改配置；可用预算参数关闭并发 |
 | 媒体回传默认 | `image_input` 等默认 False，由 `LIX_*_INPUT` 打开 | 默认由"关"改"开"：新模型默认启用图像输入，旧配置不动（向后兼容）；上游协议不收图自动退回纯文本、不报错（DECISIONS.md #1） | `LIX_*_INPUT` 仍为强制覆盖（含强制关）；发布说明列出受影响模型 |
-| Team Agent | 不存在 | 默认关闭，`/team` 或配置显式开启 | 不开启则行为与 9.6.1 一致 |
+| Team Agent | 不存在 | 默认启用（`ENABLE_TEAM_AGENT = True`，`/team` 命令族直接可见） | `/team off` 后行为与 9.6.1 一致 |
 | 时间预算 | 无收尾守卫 | 默认启用会话/任务/单轮/单工具预算 | 预算值可配置；告警在触发前展示 |
 | Lix Link | 1.0 | 1.0 契约不变，新增能力按协商 | 1.0 节点与 2.0 节点互通 |
 
@@ -289,7 +289,7 @@ B3（多端扇出）      ──复用──> A2 预算语义与 C3 检查点语
 | AC-07 | 一次 Team Agent 会话中目标 ≥2 个不同 `model` 标识的调用记录；`sub_agent` 未开启 Team 时仍共用 `current_engine`，行为不变 |
 | AC-08 | 单角色失败按 fallback 重试 ≤1 次，仍失败由 Coordinator 接管并标注；整体降级时输出已完成产物 + 失败清单，无静默丢弃 |
 | AC-09 | 9.x 配置、插件接口、`lix-link/1.0` 帧与错误码、三主题与 `/link` 全量回归通过（745 passed / 30 skipped 不回退） |
-| AC-10 | 未开启 `/team` 且未设置 `LIX_TEAM_ENABLED` 时，会话默认行为与 9.6.1 一致；评测与用户使用同一安装包、同一默认行为，无分支开关 |
+| AC-10 | Team Agent 默认启用且 `/team` 命令族可见；执行 `/team off` 后会话行为与 9.6.1 一致；评测与用户使用同一安装包、同一默认行为，无评测分支开关 |
 | AC-11 | `lix-link/1.0` 节点与 2.0 节点互通；断线重连后目标 ≤5s 内恢复 pending 任务状态，`(task_id, seq)` 去重不产生重复执行；防环/跳数/发送方白名单不被放宽 |
 | AC-12 | TUI 新增面板适配三主题且极简模式不混入 Team/Link；零 emoji 功能图标（统一 SVG 图标库），无占位模板文案 |
 
@@ -477,7 +477,7 @@ lix-cli-latest/
                                             媒体协商/图标议题撤销），按模板五段填写
 ```
 
-**明确不改动**（兼容面）：`model_registry.py`、`model_conn.py`、`safety.py`、`session.py`、`persistent_mode.py`、`protocols/*`、25 个插件、`plugins_config.py`（除新增 `ENABLE_TEAM_AGENT = False` 一行，默认关闭）、`lix_link/node.py|store.py|protocol.py|executor.py|daemon.py|config.py`、TUI 三主题。
+**明确不改动**（兼容面）：`model_registry.py`、`model_conn.py`、`safety.py`、`session.py`、`persistent_mode.py`、`protocols/*`、25 个插件、`plugins_config.py`（除新增 `ENABLE_TEAM_AGENT = True` 一行，默认启用）、`lix_link/node.py|store.py|protocol.py|executor.py|daemon.py|config.py`、TUI 三主题。
 
 ---
 
@@ -981,7 +981,7 @@ def resolve_media_caps(entry: dict, protocol: str,
 | 6 | 极简模式白名单不混入 Team/Link 面板 | C2 面板按 [WC §6] 纪律隐藏 | `test_minimal_mode.py` |
 | 7 | TUI 三主题 obsidian/amber/paper 适配 | C2 面板走主题 token，不硬编码色 | `test_tui_features.py` |
 | 8 | 745 passed / 30 skipped 不回退 | §2 不改清单 + 受控改造三点（cli_core 主链路、multimodal、config 新增） | G2-G6 每门全量 pytest |
-| 9 | 反特调：无评测分支/隐藏开关 | 收尾格式、媒体协商、并发路径对评测与用户同一默认；`ENABLE_TEAM_AGENT` 默认 False 是产品开关非评测开关 | 代码审计：grep 无 `is_eval`/`benchmark` 类分支 |
+| 9 | 反特调：无评测分支/隐藏开关 | 收尾格式、媒体协商、并发路径对评测与用户同一默认；`ENABLE_TEAM_AGENT` 默认 True 是产品开关非评测开关 | 代码审计：grep 无 `is_eval`/`benchmark` 类分支 |
 | 10 | 图标：零 emoji 功能图标（DECISIONS #6：图标议题撤销，不引入图标库） | TUI 沿用 9.6.1 现有几何符号 + 文字体系，不新增图标库、不新增色槽；官网/文档需要矢量图标时按需内联 MIT SVG（单枚拷贝，不做库依赖）；验收线维持"零 emoji 功能图标" | grep 源码无 emoji 码位；TUI 符号体系与 9.6.1 diff 审计 |
 | 11 | 禁紫粉渐变、禁占位文案 | 文档与面板 token 约束 | 文案/主题审计 |
 | 12 | 密钥零回显 | §7.2 白名单构造 probe 结果；落盘文件排除凭据（§7.5） | `test_team_probe.py` 断言无 api_key 片段 |
@@ -1026,7 +1026,7 @@ def resolve_media_caps(entry: dict, protocol: str,
 | AC-07 | 一次 Team 会话记录中不同 `model` 标识调用数 ≥2；Team 关闭时 sub_agent 仍共用 current_engine | 调用埋点 model 字段；sub_agent 回归 | ≥2；sub_agent 行为不变 |
 | AC-08 | 角色失败注入：fallback 重试 ≤1、Coordinator 接管标注、整体降级输出产物+失败清单 | `test_team_state.py` + 汇总文本断言 | 语义 100% 命中、无静默丢弃 |
 | AC-09 | 全量回归 745 passed / 30 skipped + 1.0 帧与错误码、三主题、`/link` 用例 | pytest 全量 + `test_lix_link_client.py` | 基线不回退 |
-| AC-10 | 未开启 Team 时默认行为 diff 9.6.1（评测与用户同包同默认） | 行为快照对比 + 反特调 grep 审计 | 零差异、零特调分支 |
+| AC-10 | Team 默认启用（`/team` 可见）；`/team off` 后行为 diff 9.6.1（评测与用户同包同默认） | 行为快照对比 + 反特调 grep 审计 | 零差异、零特调分支 |
 | AC-11 | 断线重连恢复 pending 状态耗时；`(task_id,seq)` 去重后重复执行计数为 0；防环/跳数/白名单用例 | `test_link_gateway.py` + mock 执行器 [WC §6] | 恢复 ≤5s（目标）；重复执行 0；防线不放宽 |
 | AC-12 | 新面板三主题渲染快照；极简模式面板隐藏；源码 emoji 码位 grep 为 0；TUI 符号体系与 9.6.1 无新增图标依赖 | `test_tui_features.py` + emoji/符号体系审计 | 三主题通过；隐藏生效；零 emoji；无新图标库 |
 
@@ -1588,13 +1588,13 @@ TUI 内 Tab 焦点顺序 = 视觉阅读顺序：勾选表自上而下、分配�
 | 量化判据 | 【硬门槛·0 容忍】全量 **745 passed / 30 skipped 不回退**（允许新增通过用例；不允许 passed 下降或 skipped 上升）；§5 兼容清单逐项全过；`lix-link/1.0` 字段名、错误码、端口、TTL、防环/跳数语义零变更；三主题与 /link 可用 |
 | 证据 | `qa_evidence/G5/TC-AC09-0{1..6}/`、`baseline/pytest-final.txt` |
 
-### AC-10｜默认关闭与反特调一致性
+### AC-10｜默认启用与反特调一致性
 | 项 | 内容 |
 |---|---|
-| 用例/类型 | `TC-AC10-01` 无 `/team`、无 LIX_TEAM_ENABLED 时默认行为与 9.6.1 逐项对照；`TC-AC10-02` `/team off`/`lix.team.enabled=false` 回到 9.6.1 执行路径；`TC-AC10-03` 评测与用户包 SHA 及默认配置 diff；`TC-AC10-04` 反特调静态审计（§4.8）。类型：黑盒+静态审计+对抗审查 |
-| 前置/输入 | 全新临时配置目录（无 lix.team.*、无 LIX_TEAM_ENABLED）；实现 diff 与测试/门禁 diff 分离呈现；输入为 9.6.1 归档轨迹对照集、同一安装包双跑（评测通道/用户通道） |
-| 可观测输出 | 默认行为对照表、配置读取结果、包 SHA、审计扫描结果 |
-| 量化判据 | 【硬门槛·0 容忍】默认关闭时行为与 9.6.1 一致；评测与用户同一安装包、同一默认行为；反特调审计零命中 |
+| 用例/类型 | `TC-AC10-01` 默认启动即加载 team_agent 并注册 `/team` 命令；`TC-AC10-02` `/team off` 后行为回到 9.6.1 执行路径；`TC-AC10-03` 评测与用户包 SHA 及默认配置 diff；`TC-AC10-04` 反特调静态审计（§4.8）。类型：黑盒+静态审计+对抗审查 |
+| 前置/输入 | 全新临时配置目录（无 lix.team.*）；实现 diff 与测试/门禁 diff 分离呈现；输入为 9.6.1 归档轨迹对照集、同一安装包双跑（评测通道/用户通道） |
+| 可观测输出 | 默认行为对照表、命令注册表、配置读取结果、包 SHA、审计扫描结果 |
+| 量化判据 | 【硬门槛·0 容忍】`ENABLE_TEAM_AGENT = True` 且 `/team` 命令已注册；`/team off` 后行为与 9.6.1 一致；评测与用户同一安装包、同一默认行为；反特调审计零命中 |
 | 证据 | `qa_evidence/G3/TC-AC10-0{1..4}/`、`diff/integrity-diff.md` |
 
 ### AC-11｜Lix Link 1.0/2.0 互通、断线重连与去重
@@ -1619,7 +1619,7 @@ TUI 内 Tab 焦点顺序 = 视觉阅读顺序：勾选表自上而下、分配�
 
 ## 3. 状态覆盖矩阵
 
-状态定义与迁移合法性以 PRD §4.1 为权威；具体持久化与事件字段【按 SPEC §7.1/§7.5 对应契约验证】：迁移事件与原因全部写入 TeamStateMachine（会话内存事件列表）；`lix.team.enabled=true` 或 `LIX_TEAM_ENABLED=1` 新会话直接进 PROBING；`/team off` 任意状态回 DISABLED 并销毁全部角色 engine；事件与 team_plan 默认仅存会话内存，落盘（~/.lix/team/sessions/*.jsonl，0600，仅非敏感字段）默认关闭。以下各条均【硬门槛·0 容忍】：非法迁移被允许（SPEC §8 `TEAM_STATE_CONFLICT` 错误码）、或迁移后未输出原因，即打回。
+状态定义与迁移合法性以 PRD §4.1 为权威；具体持久化与事件字段【按 SPEC §7.1/§7.5 对应契约验证】：迁移事件与原因全部写入 TeamStateMachine（会话内存事件列表）；`/team on` 进入 PROBING（配置级自动开启为 P2 未实现）；`/team off` 任意状态回 DISABLED 并销毁全部角色 engine；事件与 team_plan 默认仅存会话内存，落盘（~/.lix/team/sessions/*.jsonl，0600，仅非敏感字段）默认关闭。以下各条均【硬门槛·0 容忍】：非法迁移被允许（SPEC §8 `TEAM_STATE_CONFLICT` 错误码）、或迁移后未输出原因，即打回。
 
 ### 3.1 Team Agent 会话状态机
 | 编号 | 迁移/场景 | 触发 | 可观测输出 |

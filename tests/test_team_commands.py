@@ -193,3 +193,23 @@ def test_unified_manager_registers_team_command(tmp_path):
     assert "team" in cli.liugin_commands
     assert "team_agent" not in um._tools
     assert "TEAM_DISABLED" in cli.liugin_commands["team"]("status")
+
+
+def test_default_team_agent_enabled_in_real_plugins():
+    """产品默认：Team Agent 不隐藏，真实 plugins 目录加载即注册 /team。"""
+    import unified_tool_manager
+
+    cfg = (ROOT / "plugins_config.py").read_text(encoding="utf-8")
+    assert "ENABLE_TEAM_AGENT = True" in cfg
+
+    class StubCli:
+        def __init__(self):
+            self.liugin_commands = {}
+
+        def register_liugin_command(self, name, handler):
+            self.liugin_commands[name] = handler
+
+    cli = StubCli()
+    um = unified_tool_manager.UnifiedToolManager(cli)
+    um._load_plugins(str(ROOT / "plugins"))
+    assert "team" in cli.liugin_commands

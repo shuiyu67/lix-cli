@@ -26,5 +26,5 @@ ENABLE_WORKFLOW = True
 
 ENABLE_LIX_LINK = True
 
-# v10.0.0 Team Agent：默认关闭（SPEC §2/§8），显式开启才注册 /team 命令
-ENABLE_TEAM_AGENT = False
+# v10.0.0 Team Agent：默认启用，/team 命令族随插件加载直接可用；/team off 回到单模型
+ENABLE_TEAM_AGENT = True
