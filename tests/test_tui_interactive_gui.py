@@ -1278,3 +1278,24 @@ def test_overlay_switching_never_stacks_and_restores_base():
             assert app.focused is app.query_one("#user-input")
 
     asyncio.run(_run())
+
+
+def test_gui_bar_buttons_render_visible_text():
+    """顶栏按钮文字不得被边框/高度裁掉（历史上 height:1 + border:solid 曾使内容区为 0 行）。"""
+    async def _run():
+        app = LixTUI(_cli())
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.2)
+            bar = app.query_one("#gui-bar")
+            assert bar.content_region.height >= 1
+            labels = []
+            for btn in app.query("#gui-bar Button"):
+                assert btn.content_region.height >= 1, f"{btn.id} 内容区高度为 0，文字会被裁掉"
+                assert btn.content_region.width >= len(str(btn.label)), f"{btn.id} 宽度不足"
+                labels.append(str(btn.label))
+            assert len(labels) == 8
+            svg = app.export_screenshot()
+            for label in labels:
+                assert label in svg, f"按钮文字 {label!r} 未出现在渲染输出中"
+
+    asyncio.run(_run())

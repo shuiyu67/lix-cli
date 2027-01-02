@@ -641,24 +641,24 @@ if TEXTUAL_AVAILABLE:
 
     /* ── GUI 按钮条：点击直达控制面，与键盘/命令等价 ── */
     #gui-bar {
-        height: 3;
+        height: 1;
         width: 100%;
         background: $bg;
         padding: 0 1;
-        align: left middle;
     }
     #gui-bar Button {
         height: 1;
         min-width: 10;
-        margin-right: 1;
-        border: solid $border;
+        margin: 0 1 0 0;
+        border: none;
         background: $bg-light;
         color: $text;
         padding: 0 1;
     }
     #gui-bar Button:focus {
-        border: solid $accent;
-        color: $accent;
+        border: none;
+        background: $accent;
+        color: $bg;
     }
     #toast-bar {
         height: 1;
@@ -2191,14 +2191,14 @@ if TEXTUAL_AVAILABLE:
             yield Static("", id="tui-header")
             # ── GUI 按钮条：点击直达各控制面，与键盘/命令入口等价 ──
             with Horizontal(id="gui-bar"):
-                yield Button("☰ 左栏", id="gui-sidebar", variant="default")
-                yield Button("◫ 右栏", id="gui-inspector", variant="default")
-                yield Button("⌘ 功能", id="gui-hub", variant="primary")
-                yield Button("⇄ 会话", id="gui-sessions", variant="default")
-                yield Button("◉ 手机", id="gui-remote", variant="default")
-                yield Button("◆ 模型", id="gui-model", variant="default")
-                yield Button("✦ 主题", id="gui-theme", variant="default")
-                yield Button("▤ 通知", id="gui-toasts", variant="default")
+                yield Button("左栏", id="gui-sidebar", variant="default")
+                yield Button("右栏", id="gui-inspector", variant="default")
+                yield Button("功能", id="gui-hub", variant="primary")
+                yield Button("会话", id="gui-sessions", variant="default")
+                yield Button("手机", id="gui-remote", variant="default")
+                yield Button("模型", id="gui-model", variant="default")
+                yield Button("主题", id="gui-theme", variant="default")
+                yield Button("通知", id="gui-toasts", variant="default")
             with Horizontal(id="app-container"):
                 # ── 左栏：会话 / 工作区 / Agent 树 ──
                 with Vertical(id="sidebar", classes="visible"):
@@ -2365,10 +2365,16 @@ if TEXTUAL_AVAILABLE:
                 return
             tiny = (h < 16 or w < 40)
             l2 = not (tiny or h < 24)
-            self._set_display("#tui-header", not tiny)
-            self._set_display("#gui-bar", not tiny)
-            self._set_display("#app-container", not tiny)
-            self._set_display("#input-rule-top", not tiny)
+            # 覆盖层打开期间，resize 延迟回调不得把底层 UI 显示回来
+            try:
+                overlay_open = bool(self._is_any_overlay_open())
+            except Exception:
+                overlay_open = False
+            base_visible = not tiny and not overlay_open
+            self._set_display("#tui-header", base_visible)
+            self._set_display("#gui-bar", base_visible)
+            self._set_display("#app-container", base_visible)
+            self._set_display("#input-rule-top", base_visible)
             self._set_display("#status-line-2", l2)
             dockable = (w >= 104) and not tiny
             if tiny:
