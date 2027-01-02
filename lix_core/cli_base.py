@@ -134,6 +134,27 @@ class BaseAICLI:
         self.max_history = DEFAULT_MAX_HISTORY
         # 为所有已加载的引擎设置共享对话历史
         self._set_shared_conversation_history()
+
+        # ── v10.0.0 编排层装配（A1/A2/A4）────────────────────────────────
+        from .orchestration import (ConcurrentToolRunner, BudgetGuard,
+                                    EventLog, resolve_budget)
+        from .config import load_config
+        _cfg = load_config() or {}
+        _budget_block = (_cfg.get("lix", {}).get("budget") or
+                         _cfg.get("system", {}).get("budget") or {})
+        self.event_log = EventLog()
+        self.budget_guard = BudgetGuard(spec=resolve_budget(
+            config_block=_budget_block,
+            cli_args={"budget_session": getattr(self, "_budget_session", None),
+                      "budget_task": getattr(self, "_budget_task", None),
+                      "budget_turn": getattr(self, "_budget_turn", None),
+                      "budget_tool": getattr(self, "_budget_tool", None)},
+        ))
+        self._runner = None  # 在首次 FC 批执行前惰性构建
+
+        def _budget_deadline_fn():
+            return self.budget_guard.effective_deadline()
+        self._budget_deadline_fn = _budget_deadline_fn
         # 初始化代码执行相关功能
         self.code_execution_enabled = True
         self.code_execution_timeout = 30  # 默认超时30秒

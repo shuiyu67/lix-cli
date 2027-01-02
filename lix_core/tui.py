@@ -2047,6 +2047,7 @@ if TEXTUAL_AVAILABLE:
                     yield Static("", id="insp-throughput", classes="insp-group", markup=False)
                     yield Static("", id="insp-plan", classes="insp-group", markup=False)
                     yield Static("", id="insp-round", classes="insp-group", markup=False)
+                    yield Static("", id="insp-team", classes="insp-group", markup=False)
                     yield Static("", id="insp-keys", classes="insp-group", markup=False)
             # ── 输入行上规则 + U+276F 输入（横跨全宽）──
             with Vertical(id="input-area"):
@@ -3051,6 +3052,48 @@ if TEXTUAL_AVAILABLE:
                 t.append("\n")
             return t
 
+        def _team_panel_text(self, W: int):
+            """C2 预算与并发进度面板（剩余预算/并发工具数/角色状态）。
+
+            极简模式不混入 Team/Link 面板，沿用 minimal_tools 白名单纪律；
+            样式全部走 _c() 主题色，自动适配 obsidian/amber/paper 三主题。
+            """
+            from rich.text import Text
+            from .minimal_tools import is_minimal_enabled
+            empty = Text()
+            if is_minimal_enabled():
+                return empty, False
+            cli = getattr(self, "cli", None)
+            lines = []
+            bg = getattr(cli, "budget_guard", None)
+            snap = bg.snapshot() if bg is not None and hasattr(bg, "snapshot") else None
+            if snap is not None:
+                def _fmt(x):
+                    return "∞" if x == float("inf") else f"{max(0.0, x):.0f}s"
+                tail = " · 收尾中" if getattr(snap, "finalizing", False) else ""
+                lines.append(("预算", f"会话{_fmt(snap.session_remaining)} · 任务{_fmt(snap.task_remaining)}{tail}"))
+            ev = getattr(cli, "event_log", None)
+            batches = ev.by_kind("batch_summary") if ev is not None and hasattr(ev, "by_kind") else []
+            if batches:
+                last = batches[-1].get("payload") or {}
+                lines.append(("并发", f"最近 {last.get('concurrency_used', 0)} 路 · {last.get('count', 0)} 调用"))
+            ta = getattr(cli, "team_agent", None)
+            if ta is not None and getattr(ta, "state", None) is not None:
+                st = ta.state.state
+                roles = ",".join(getattr(ta.pool, "active_models", []) or []) or "无"
+                s = getattr(getattr(ta, "coordinator", None), "last_summary", None)
+                deg = f" · 降级={s.degraded_level}" if s is not None and s.degraded_level else ""
+                lines.append(("协作", f"{st} · 活跃={roles}{deg}"))
+            if not lines:
+                return empty, False
+            t = Text()
+            for i, (label, body) in enumerate(lines):
+                if i:
+                    t.append("\n")
+                t.append(f"{label}  ", style=self._c("LABEL"))
+                t.append(_clip(body, max(0, W - 6)), style=self._c("TEXT_MUTED"))
+            return t, True
+
         def _update_inspector(self):
             from rich.text import Text
             W = self.INSP_W
@@ -3145,6 +3188,12 @@ if TEXTUAL_AVAILABLE:
             meta = f"{status} · 消息{len(self.bridge.history())} · 工具{len(self.bridge.tools())}"
             t.append(_clip(meta, W), style=self._c("TEXT_MUTED"))
             self._safe_fill_insp("#insp-round", t)
+
+            # 4b) C2 预算与并发进度面板（极简模式隐藏）
+            team_text, team_visible = self._team_panel_text(W)
+            self._set_display("#insp-team", team_visible)
+            if team_visible:
+                self._safe_fill_insp("#insp-team", team_text)
 
             # 5) 常显快捷键速查（底部关键卡，绝不裁掉）
             t = Text()

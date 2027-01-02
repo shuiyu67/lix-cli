@@ -25,3 +25,6 @@ ENABLE_TOOL_SEARCH = True
 ENABLE_WORKFLOW = True
 
 ENABLE_LIX_LINK = True
+
+# v10.0.0 Team Agent：默认启用，/team 命令族随插件加载直接可用；/team off 回到单模型
+ENABLE_TEAM_AGENT = True

@@ -4,6 +4,55 @@
 
 ---
 
+## v10.0.0 (2027-01-02) — 全场景通用 Agent：执行引擎 / Team Agent / 跨端交互
+
+v10.0.0 是一次架构级大版本，把 Lix CLI 从单模型串行智能体升级为「并发执行引擎 + 多模型多角色协作 + 跨端互联 + 预算守卫」的全场景通用 Agent。全程经 G1-G6 阶段门与整机真机实测（839 passed / 30 skipped），规划案见 `docs/PLAN_v10.0.0.md`。
+
+### 新架构：执行引擎（G2）
+
+- **`lix_core/orchestration/` 包**：把主链路从「串行工具循环」升级为「并发执行器 + 四级预算守卫 + 事件日志 + 媒体协商」，为后续 Team Agent / 跨端提供统一底座
+- **并发执行器**：同轮多个只读工具调用走并发路径（read 组并发、write+exec 组串行），工具调用按 `ToolCallSpec` 预登记，执行结果按下标回填，顺序与调用序号一致；批超时对在飞调用立即标记 timeout
+- **四级预算守卫**：会话 / 任务 / 单轮 / 单工具四级，取最小剩余，触发即本地确定性收尾并列出未完成项（含 tool_call_id 与原因），不自动续跑扣费；参数 `--budget-session/task/turn/tool`，env `LIX_BUDGET_*`，任一级设 0 或 `LIX_BUDGET_DISABLED=1` 全关
+- **调用级媒体隔离**：`begin_invocation`/`end_invocation` 按调用隔离媒体上下文，worker 禁写历史，避免并发执行互相污染媒体回传
+- **事件日志**：环形 5000，记录 tool_start/tool_end/batch_summary/budget_warn/budget_finalized
+
+### Team Agent（G3/G4，默认启用）
+
+- **默认启用**：`ENABLE_TEAM_AGENT = True`，`/team` 命令族随插件加载直接注册可用，不隐藏；`/team off` 销毁全部角色 engine 回到单模型路径（AC-10）
+- **四维探测（D1）**：`/team probe` 对注册表模型做健康 / 能力 / 延迟 / 成本探测；数据源仅 `model_registry` 全集；密钥绝不回显，未声明能力一律 `unknown` 不推断；单模型超时/鉴权失败不影响其余模型
+- **引擎池（D2）**：`RoleEnginePool` 按 `(session_id, model_name)` 缓存角色引擎，凭据隔离，三路径 `dispose_all` 清理；鉴权失败抛 `EngineAuthError`
+- **plan 闸门（D3）**：职能分配表 schema 校验（必填 / 环 / retry / model 归属），改选模型后旧 plan 置 stale 要求重新确认；未确认 `team_plan` 时派发次数为 0
+- **真实分派与三级降级（D4/D5）**：DAG 拓扑分派、角色历史独立不写主会话；L1 单角色 fallback ≤1 次；L2 失败 >50% 整体降级；分歧结论并列汇总不静默取其一；机械裁定 `unverified` 禁止宣称「已全部验证」
+- **命令族**：`/team on|probe|models|plan|status|off`；模型名支持含空格（如「Lix auto 4019」）
+- **成本护栏**：`LIX_TEAM_BUDGET_USD` 限额，触发即停派
+
+### 跨端交互（G5）
+
+- **Lix Link 2.0 协商（B1）**：`auth.hello/auth.ok` payload 新增 `capabilities` 加法字段（`batch.fanout/1` / `reconnect.resume/1`）；1.0 解析器对未知键忽略不报 `INVALID_MESSAGE`，1.0 节点与 2.0 节点互通
+- **断线续查与去重（B2）**：重连后 ≤5s 恢复 pending 任务状态，`(task_id, seq)` 去重不重复重放，终态任务绝不重新执行/查询
+- **多端扇出（B3）**：一次提交向多端派发，不支持 `batch.fanout/1` 时退化为逐端串行；冲突结论并列汇总；`result_id` 幂等去重
+- **检查点（C3）**：`CheckpointStore` 会话级检查点，默认仅存内存，落盘默认关闭（0600，仅非敏感字段）
+- **进度面板（C2）**：TUI 右栏新增 `#insp-team` 面板，展示预算 / 并发 / Team 状态，三主题自适应，极简模式隐藏
+
+### G1 契约冻结
+
+- **`image_input` 默认开**：新模型默认启用图像输入，旧配置不动（向后兼容）；上游协议不收图自动退回纯文本不报错；`LIX_*_INPUT` 仍为强制覆盖（含强制关）
+- **LK-08 定向验证**：1.0 解析器对未知 payload/信封键放行转发，不报 `INVALID_MESSAGE`
+- **标准任务集**：100 题（5 类 × 20）+ 基线采集脚本，`--selfcheck` 100/100 验证任务集自洽
+
+### 真机修复
+
+- **FC 空内容兜底**：上游 tool_calls 轮返回 `None` 时不再触发 `_process_code_blocks(None)` 崩溃
+- **通用工作目录 `LIX_CWD`**：配置即可覆盖进程工作目录，评测与用户同一默认；不设保持启动目录
+- **`/team models` 含空格模型名**：按子命令原始串逗号切分，不再被 Windows shlex 拆碎误报
+
+### 兼容性
+
+- 9.x 配置、插件接口、`lix-link/1.0` 帧与错误码、TUI 三主题、`sub_agent.py`、`safety.py` 全部零改动；评测与用户同一安装包同一默认行为，无评测分支开关
+- 全量测试 **839 passed / 30 skipped**（v9.6.2 基线 745/30，+94 零回退）
+
+---
+
 ## v9.6.2 (2027-01-02) — TUI 流畅度修复与输入体验
 
 - **流式渲染合帧（主修复）**：此前引擎每个流式分片都直接投递一次 UI 消息并各做一次 DOM 查询与滚动（effort=max 思考流每秒数十片），UI 消息队列被打满导致严重卡顿与输入延迟；现改为引擎线程仅加锁入缓冲，UI 侧 66ms 定时器统一落屏，滚动每批一次，思考块 100ms 节流重画

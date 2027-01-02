@@ -64,12 +64,19 @@ _pending_media: ContextVar[Optional[List[Dict[str, Any]]]] = ContextVar(
 _current_caps: ContextVar[Dict[str, bool]] = ContextVar(
     "lix_media_caps", default={"image": False, "audio": False, "video": False})
 _current_protocol: ContextVar[str] = ContextVar("lix_media_protocol", default="openai_chat")
+_current_cap_sources: ContextVar[Dict[str, str]] = ContextVar("lix_media_cap_sources", default={})
+
+# v10.0.0 §5.4：调用级媒体隔离。ThreadPoolExecutor 不复制主线程 context，
+# worker 复用会残留 ContextVar 值，因此用 ToolInvocationContext 在 worker 线程内绑定。
+_active_invocation: ContextVar[Any] = ContextVar("lix_active_invocation", default=None)
 
 
-def begin_tool_turn(caps: Dict[str, bool], protocol: str = "openai_chat") -> None:
+def begin_tool_turn(caps: Dict[str, bool], protocol: str = "openai_chat",
+                    sources: Optional[Dict[str, str]] = None) -> None:
     """开始一次工具调用前设置模型能力与线缆协议，并清空上一轮待回传媒体。"""
     _current_caps.set({k: bool(caps.get(k, False)) for k in CAP_FIELD})
     _current_protocol.set(protocol or "openai_chat")
+    _current_cap_sources.set(dict(sources or {}))
     _pending_media.set([])
 
 
@@ -80,12 +87,47 @@ def take_pending_media() -> List[Dict[str, Any]]:
     return parts
 
 
+# ── v10.0.0 §5.4 调用级媒体隔离 ──────────────────────────────────────────
+
+def bind_invocation(ctx) -> tuple:
+    """worker 线程内调用：在本线程 context 上绑定调用级媒体上下文，返回重置 token。
+
+    ctx: ToolInvocationContext（orchestration/contracts.py）。
+    """
+    tok_inv = _active_invocation.set(ctx)
+    tok_caps = _current_caps.set(dict(ctx.caps))
+    tok_proto = _current_protocol.set(ctx.protocol or "openai_chat")
+    tok_media = _pending_media.set(ctx.pending_media)
+    tok_sources = _current_cap_sources.set(dict(getattr(ctx, "cap_sources", None) or {}))
+    return (tok_inv, tok_caps, tok_proto, tok_media, tok_sources)
+
+
+def end_invocation(tokens: tuple) -> None:
+    """逐个 .reset(token)，保证线程复用无残留（§5.4）。"""
+    for tok in tokens:
+        try:
+            if tok is not None and getattr(tok, "var", None) is not None:
+                tok.var.reset(tok)
+        except ValueError:
+            # token 已不在当前 context：worker 复用时旧值已被覆盖，忽略（reset 目标已失效）
+            pass
+
+
+def current_invocation():
+    return _active_invocation.get()
+
+
 def current_caps() -> Dict[str, bool]:
     return dict(_current_caps.get())
 
 
 def current_protocol() -> str:
     return _current_protocol.get() or "openai_chat"
+
+
+def current_cap_sources() -> Dict[str, str]:
+    """返回本轮媒体能力的来源标注（user_override/declared/declared_default/undeclared/protocol_unsupported）。"""
+    return dict(_current_cap_sources.get())
 
 
 def detect_media(path: str) -> Optional[Tuple[str, str]]:
@@ -306,6 +348,9 @@ def file_metadata_text(path: str, kind: str, mime: str,
         info = _audio_info(path, mime)
         if info:
             lines.append(f"音频参数: {info}")
+    source = current_cap_sources().get(kind)
+    if source:
+        lines.append(f"能力来源: {source}")
     if part is not None:
         lines.append(f"模型协议: {proto}")
         lines.append(f"传输方式: {_part_transport(part, proto)}")

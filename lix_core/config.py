@@ -48,6 +48,25 @@ def data_dir() -> str:
     return fallback
 
 
+def apply_workdir():
+    """按通用配置 LIX_CWD 切换进程工作目录（评测与用户同一默认）。
+
+    不设置时保持启动目录不变，与 9.x 行为完全一致；设置且目录存在时，
+    file_manager / cmd_executor / office_tools 等所有工具均以该目录为相对路径基准。
+    """
+    target = (os.environ.get("LIX_CWD") or "").strip()
+    if not target:
+        return None
+    try:
+        if os.path.isdir(target):
+            os.chdir(os.path.realpath(target))
+            return os.getcwd()
+        logging.getLogger(__name__).warning("LIX_CWD 目录不存在，忽略: %s", target)
+    except OSError as e:
+        logging.getLogger(__name__).warning("切换 LIX_CWD 失败: %s", e)
+    return None
+
+
 def _env(name, default=""):
     return (os.environ.get(name) or "").strip() or default
 
@@ -84,13 +103,16 @@ def env_model_entry():
                 entry[field] = int(raw)
             except ValueError:
                 pass
-    # 评测/无界面环境下勾选多模态能力；不设置时默认 False（不回传媒体）
+    # v10.0.0 A3：LIX_*_INPUT 为强制覆盖项，显式 0/false/no/off 可强制关；
+    # 未设置时不写 entry，由模型声明与协议协商决定（默认 image 开）
     for env_key, field in (("LIX_IMAGE_INPUT", "image_input"),
                            ("LIX_AUDIO_INPUT", "audio_input"),
                            ("LIX_VIDEO_INPUT", "video_input")):
         raw = _env(env_key).lower()
         if raw in ("1", "true", "yes", "on"):
             entry[field] = True
+        elif raw in ("0", "false", "no", "off"):
+            entry[field] = False
     effort = _env("LIX_THINKING_EFFORT")
     if effort:
         entry["thinking"] = True
