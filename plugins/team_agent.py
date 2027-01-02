@@ -44,9 +44,12 @@ class TeamAgentPlugin:
         self.selected_models = []
         self.event_log = None
         self.cost_guard = None
+        self.checkpoint_store = None
 
     def set_cli(self, cli):
         self.cli = cli
+        if cli is not None:
+            cli.team_agent = self  # C2 面板读取 Team 状态的单一入口
         if cli is not None and hasattr(cli, "register_liugin_command"):
             cli.register_liugin_command("team", self.command_handler)
 
@@ -111,9 +114,9 @@ class TeamAgentPlugin:
         return self._format_probe_summary(self.probe_results)
 
     def _init_team(self) -> None:
-        from lix_core.orchestration import (Coordinator, CostGuard, EventLog,
-                                            MechanicalVerdict, ModelProbe,
-                                            RoleEnginePool, TeamPlanner,
+        from lix_core.orchestration import (CheckpointStore, Coordinator,
+                                            CostGuard, EventLog, MechanicalVerdict,
+                                            ModelProbe, RoleEnginePool, TeamPlanner,
                                             TeamStateMachine, resolve_team_budget)
         cli = self.cli
         self.state = TeamStateMachine()
@@ -129,10 +132,12 @@ class TeamAgentPlugin:
         self.planner = TeamPlanner(self.state.session_id, [])
         self.event_log = getattr(cli, "event_log", None) or EventLog()
         self.cost_guard = CostGuard(resolve_team_budget(cfg))
+        self.checkpoint_store = CheckpointStore(persist=bool(cfg.get("persist_checkpoints", False)))
         self.coordinator = Coordinator(
             cli, self.state, self.planner, self.pool,
             MechanicalVerdict(), max_workers=int(cfg.get("max_workers", 4) or 4),
-            cost_guard=self.cost_guard, event_log=self.event_log)
+            cost_guard=self.cost_guard, event_log=self.event_log,
+            checkpoint_store=self.checkpoint_store)
         self.coordinator.probe = ModelProbe(cli)
 
     # ── /team probe ───────────────────────────────────────────────────────
@@ -291,6 +296,8 @@ class TeamAgentPlugin:
             "degraded_level": (self.coordinator.last_summary.degraded_level
                                if self.coordinator and self.coordinator.last_summary else ""),
             "cost": (self.cost_guard.usage.to_dict() if self.cost_guard else None),
+            "checkpoint_count": (len(self.checkpoint_store.list(self.state.session_id))
+                                 if self.checkpoint_store else 0),
         }
         if as_json:
             return json.dumps(snapshot, ensure_ascii=False)

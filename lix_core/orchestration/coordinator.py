@@ -63,7 +63,8 @@ class Coordinator:
     def __init__(self, cli, state: TeamStateMachine, planner: TeamPlanner,
                  pool: RoleEnginePool, verdict_engine: MechanicalVerdict,
                  max_workers: int = 4, cost_guard: Optional[CostGuard] = None,
-                 event_log: Optional[EventLog] = None):
+                 event_log: Optional[EventLog] = None,
+                 checkpoint_store=None):
         self.cli = cli
         self.state = state
         self.planner = planner
@@ -72,6 +73,7 @@ class Coordinator:
         self.max_workers = max_workers
         self.cost_guard = cost_guard or CostGuard()
         self.event_log = event_log
+        self.checkpoint_store = checkpoint_store
         self.last_summary: Optional[TeamSummary] = None
 
     def _emit(self, payload: Dict[str, Any]) -> None:
@@ -148,6 +150,7 @@ class Coordinator:
             self._L2_degrade(f"Coordinator 失败: {str(e)[:160]}", list(outcomes.values()))
             self.last_summary = self.summarize(list(outcomes.values()), "L2",
                                                f"Coordinator 失败: {str(e)[:160]}")
+            self._maybe_checkpoint(plan, list(outcomes.values()))
             return list(outcomes.values())
 
         result = [outcomes[rid] for rid in plan_roles if rid in outcomes]
@@ -157,7 +160,13 @@ class Coordinator:
             self.last_summary = self.summarize(result, "L2", reason)
         else:
             self.last_summary = self.summarize(result)
+        self._maybe_checkpoint(plan, result)
         return result
+
+    def _maybe_checkpoint(self, plan: TeamPlan, outcomes: List[RoleOutcome]) -> None:
+        """C3：仅通过机械验证的角色状态进入检查点，不自动重跑失败项。"""
+        if self.checkpoint_store is not None:
+            self.checkpoint_store.save(plan.session_id, plan.revision, outcomes)
 
     def _L2_degrade(self, reason: str, outcomes: List[RoleOutcome]) -> None:
         """L2 整体降级：写状态机事件 + EventLog + dispose_all。"""

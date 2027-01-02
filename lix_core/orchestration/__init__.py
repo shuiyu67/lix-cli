@@ -16,6 +16,10 @@ from .team_state import TeamStateMachine, StateEvent
 from .mechanical_verdict import MechanicalVerdict, Verdict, CheckResult
 from .coordinator import Coordinator, TeamSummary, RoleOutcome
 from .cost_guard import CostGuard, CostUsage, BudgetExceededError, resolve_team_budget
+from .link_gateway import (LinkGateway, FanoutReport, ResumeReport,
+                           CapabilityNegotiation, CAP_BATCH_FANOUT,
+                           CAP_RECONNECT_RESUME, TERMINAL_STATES)
+from .checkpoint import Checkpoint, CheckpointStore, CHECKPOINT_VERSION
 
 __all__ = [
     "BatchCancelToken", "BatchResult", "ToolCallSpec", "ToolInvocationContext",
@@ -29,4 +33,7 @@ __all__ = [
     "MechanicalVerdict", "Verdict", "CheckResult",
     "Coordinator", "TeamSummary", "RoleOutcome",
     "CostGuard", "CostUsage", "BudgetExceededError", "resolve_team_budget",
+    "LinkGateway", "FanoutReport", "ResumeReport", "CapabilityNegotiation",
+    "CAP_BATCH_FANOUT", "CAP_RECONNECT_RESUME", "TERMINAL_STATES",
+    "Checkpoint", "CheckpointStore", "CHECKPOINT_VERSION",
 ]

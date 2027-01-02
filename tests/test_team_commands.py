@@ -115,6 +115,7 @@ def test_status_json_output():
     p.state.enable()
     p.selected_models = ["m-a"]
     out = p.command_handler("status --format json")
+    assert out.startswith("{"), f"status 应输出纯 JSON，实际: {out[:300]}"
     data = json.loads(out)
     assert data["state"] == "PROBING"
     assert data["selected_models"] == ["m-a"]
