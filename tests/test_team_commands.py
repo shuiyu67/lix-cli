@@ -60,6 +60,17 @@ def test_models_invalid_selection():
     assert "TEAM_INVALID_SELECTION" in out
 
 
+def test_models_with_spaces_in_name(monkeypatch):
+    """模型名含空格（如 Lix auto 4019）时 /team models 仍可正确选中。"""
+    p = _plugin()
+    p.state.enable()
+    monkeypatch.setattr("plugins.team_agent._is_non_tty", lambda: False)
+    p.probe_results = [_probe_result("Lix auto 4019"), _probe_result("Lix auto 4019 A")]
+    out = p.command_handler("models Lix auto 4019,Lix auto 4019 A")
+    assert "已选择模型" in out and "TEAM_INVALID_SELECTION" not in out
+    assert p.selected_models == ["Lix auto 4019", "Lix auto 4019 A"]
+
+
 def test_models_valid_selection_stale(monkeypatch):
     p = _plugin()
     p.state.enable()

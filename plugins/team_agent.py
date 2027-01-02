@@ -86,13 +86,15 @@ class TeamAgentPlugin:
             tokens = raw.split()
         sub = tokens[0].lower() if tokens else "on"
         rest = tokens[1:]
+        # 保留子命令之后的原始参数串：模型名可含空格，/team models 按逗号切原始串
+        raw_rest = raw[len(tokens[0]):].strip() if tokens else ""
 
         if sub in ("on", ""):
             return self._enable()
         if sub == "probe":
             return self._probe(rest)
         if sub == "models":
-            return self._models(rest)
+            return self._models(rest, raw_rest)
         if sub == "plan":
             return self._plan(rest)
         if sub == "status":
@@ -185,10 +187,11 @@ class TeamAgentPlugin:
         return "\n".join(lines)
 
     # ── /team models ──────────────────────────────────────────────────────
-    def _models(self, rest: List[str]) -> str:
+    def _models(self, rest: List[str], raw_rest: Optional[str] = None) -> str:
         if self.state is None or not self.state.is_enabled():
             return _err("TEAM_DISABLED", "先执行 /team 开启")
-        if not rest:
+        raw_arg = raw_rest if raw_rest is not None else " ".join(rest)
+        if not raw_arg.strip():
             # 查看模式
             healthy = [r for r in self.probe_results if r.health == "healthy"]
             lines = [f"可选健康模型（{len(healthy)}）:"]
@@ -197,8 +200,9 @@ class TeamAgentPlugin:
                 lines.append(f"  - {r.name} [{r.source}] {mark}")
             lines.append(f"当前已选: {self.selected_models or '（无）'}")
             return "\n".join(lines)
-        # 带参选择
-        names = rest[0].split(",")
+        # 带参选择：模型名可含空格（如 "Lix auto 4019"），按原始参数串逗号切
+        names = [n.strip().strip('"\'')
+                 for n in raw_arg.split(",") if n.strip().strip('"\'')]
         valid = [r.name for r in self.probe_results]
         invalid = [n for n in names if n not in valid]
         if invalid:
