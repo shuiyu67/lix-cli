@@ -49,6 +49,7 @@ FILES = [
 # 整目录收（递归，过滤见 _skip）
 DIRS = [
     "lix_core",
+    "lix_link",
     "plugins",
     "skills",
     "agents",

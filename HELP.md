@@ -111,6 +111,19 @@ python ai_cli.py
 !<命令>          直接执行 shell（如 !git status）
 ```
 
+### 多端互联 `/link`
+
+```
+/link start                       启动本机节点守护进程
+/link status                      节点与连接状态
+/link peers                       在线设备列表
+/link send <设备> <提示词> [--file 路径]   派发任务（可带附件，目标端自动唤醒执行）
+/link tasks                       本机任务列表
+/link result <task_id>            查看任务结果（含回传文件路径）
+/link cancel <task_id>            取消任务
+/link config                      查看当前节点配置
+```
+
 ### 设置类命令都会弹出选择器
 
 `/model`、`/plan`、`/vim`、`/sound`、`/diff` 敲下去直接进 TUI 面板：`↑↓` 选择，`回车` 生效，`Esc` 取消。

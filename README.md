@@ -181,6 +181,24 @@ memory_plugin chat_search 图像生成
 
 旧版 Clawli 通道（`/remote start`）继续保留可用，与 Lix Bridge 互不干扰。
 
+## 多端互联（Lix Link）
+
+Lix CLI 内置的独立多端互联功能（与上面的手机桥接无关，代码与端口完全独立）。
+多台设备经局域网直连或自建中继互联，按设备名 + HMAC-SHA256 确认身份；
+A 端可向指定 B 端派发带附件的任务并唤醒其执行，B 端回报进度/结果与回传文件，
+任务链可继续委派到 C/D/E…，每跳保留 `root_task_id` / `origin_device` / `hop_chain` 便于溯源。
+
+```bash
+# 节点守护进程（每台设备一条；--server 省略即纯局域网直连）
+python -m lix_link.daemon --name B --listen 0.0.0.0:9295 --server ws://<中继地址>:9294/ws --key <共享密钥>
+# 或在 Lix CLI 会话里
+/link start
+/link send B 分析这份日志 --file C:/logs/a.txt
+/link tasks
+```
+
+中继服务端单独开源：https://github.com/shuiyu67/lix-link-server （可选，纯局域网不需要）。
+
 ## 安全机制
 
 ### 模式切换 (`/safe`)
@@ -232,6 +250,7 @@ memory_plugin chat_search 图像生成
 | `/chat save/list/open` | 聊天记录管理 |
 | `/file.read <路径>` | 读取文件 |
 | `/remote` | 远程连接帮助 |
+| `/link` | 多端互联：`/link start\|stop\|status\|peers\|tasks\|send <设备> <提示词> [--file 路径]\|result <task_id>\|cancel <task_id>\|config` |
 | `/notify` | 切换任务完成通知 |
 | `/scheduler` / `/remind` | 管理定时任务 |
 | `/memory` | 管理记忆系统 |

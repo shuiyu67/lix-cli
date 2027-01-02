@@ -4,7 +4,18 @@
 
 ---
 
-## v9.5.1 (2027-01-01) — 统一 `read` 多模态直传
+## v9.6.0 (2027-01-02) — 多端互联 Lix Link（独立内置功能）
+
+- **新增内置多端互联功能 `lix_link`**：Lix CLI 各设备之间经局域网直连或自建中继服务器互联，按设备名 + HMAC-SHA256 挑战应答确认身份，支持任意数量节点（A/B/C/D/E…）扩展，独立于 `lix-apk` 手机桥接体系（不共用端口与代码）
+- **跨设备派发任务并主动唤醒**：`/link send <设备> <提示词> [--file 路径]` 或 `lix_link` 工具 `send` 操作，向指定设备投递任务提示词并可附带多个附件（SHA256 + 大小校验、文件名消毒、默认单文件 16MB/合计 48MB），目标端接单后自动唤醒 Lix CLI 子进程执行
+- **状态/进度回报与文件回传**：目标端执行期间按 `seq` 单调递增上报 `task.event`（进度 0–100、阶段、消息），完成后回报 `task.result` 并回传 `outbox/` 或 `<lix_link_return>` 指定产物文件；来源端接收后落盘到 `results/<task_id>/files/` 并返回路径
+- **多跳链路与来源追踪**：任务可继续委派到更多端（A→B→C→D→E），每跳继承 `root_task_id` / `origin_device`，记录 `parent_task_id` / `source_device` / `hop_chain` / `report_to`；内置跳数上限与环路检测（`HOP_LIMIT_EXCEEDED` / `CYCLE_DETECTED`）
+- **两种组网方式**：纯局域网直连（节点监听 9295，`--mode direct`）或经中继服务器跨网（默认 9294，`/ws`）；`auto` 模式直连优先、失败回退中继；中继按 `to` 路由且不执行模型，离线消息暂存（SQLite WAL，默认 TTL 24h），节点断线重连自动补投
+- **安全与隔离**：传输层来源校验（`ack/event/result` 只认已认证的 `from == 目标设备`，不采信 payload 自报字段）；±120s 时间窗 + nonce 防重放；同名冲突 `4409`（`--allow-takeover` 可接管）；子进程只读取脱敏配置，env 与任务目录不含网络密钥；支持 `device_keys` 分设备密钥
+- **使用入口**：TUI/CLI 斜杠命令 `/link start|stop|status|peers|tasks|send|result|cancel|config`；模型工具 `lix_link`（`send/status/result/events/peers/list_tasks/cancel/start_node/stop_node`）；节点守护进程 `python -m lix_link.daemon --name <设备名> ...`；中继服务端单独开源：https://github.com/shuiyu67/lix-link-server
+- **测试**：客户端单测 `tests/test_lix_link_client.py`（19 例）+ 服务端 41 例 + 黑盒验收 43 例全部通过
+
+---
 
 - **读取工具 `read` 统一支持媒体直传**：传入图片/音频/视频路径时按魔数优先、扩展名兜底识别媒体类型；模型配置勾选对应能力（`image_input` / `audio_input` / `video_input`）后，文件内容按**当前模型协议原生格式**随文本的「文件元信息」块一起回传给模型；文本文件继续按原有行号输出，行为不变
 - **文本元信息随媒体同发**：`role=tool` 消息以 `[text(元信息), media_part]` 形式发送，包含文件名、完整路径、类型/MIME、字节数（附 KB/MB）、修改时间、图片尺寸（PNG/JPEG/GIF/WEBP/BMP）、WAV 采样率与声道、模型协议与传输方式；解析不到的字段不编造

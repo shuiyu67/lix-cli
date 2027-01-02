@@ -173,6 +173,10 @@ TOOL_POLICY = {
                      "cookies", "screenshot", "wait", "tabs"],
     },
     "send_image": {"default": TIER_EXEC},
+    "lix_link": {
+        "default": TIER_EXEC,
+        "read_ops": ["status", "result", "events", "peers", "list_tasks"],
+    },
 }
 
 # 参数里可能承载「操作词」的键，按优先级排列
@@ -228,6 +232,7 @@ PLAN_WRITE_RULES = {
     "auto_engineer": ["run", "test", "build", "fix", "format", "apply", "generate",
                       "scaffold", "create", "refactor", "exec"],
     "memory": ["write", "save", "add", "set", "delete", "edit", "update", "forget"],
+    "lix_link": ["send", "cancel"],
     # 整类放行（只读探索必需）
     "tool_search": [],
     "ai_search": [],
