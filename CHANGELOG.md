@@ -4,6 +4,16 @@
 
 ---
 
+## v10.0.1 (2027-01-02) — 临时快照：TUI 全面 GUI 交互化改造（第一阶段落地，未完结）
+
+> 本版本为**临时开发快照提交**（用户要求先以 10.0.1 暂存已写代码，剩余任务交由后续会话接续）。功能主体可跑，全量 pytest 854 passed / 30 skipped，新增交互测试 15 passed，GUI 真渲染 5 张 SVG 证据通过；但仍存在 B 类 CSS 主题注入不完整、多页向导未实现、真鼠标点击全链路未测等已知缺口，完整清单与接续提示词见 `docs/PLAN_TUI_GUI.md`。
+
+- 新增 `lix_core/tui_controls.py`：LayoutPrefs（布局/主题 JSON 持久化）、ToastCenter（非模态通知+进度）、PanelSpec/PanelField 声明式面板描述、ThemeRegistry（内置三主题 + A 结构化 JSON + B CSS 导入/校验/保存/删除）
+- 新增 `lix_core/tui_forms.py`：FormOverlay 固定控件池表单/确认框覆盖层（避开 ModalScreen 剪枝死锁，支持按钮点击与 Esc/Enter 键盘通道、字段校验、Tab 焦点顺序）
+- 新增 `lix_core/tui_hub.py`：ControlHub 统一面板中枢（总控、会话、工作区、模型、Team Agent、Lix Link、状态/预算、插件、主题、通知、remote bridge 表单、模型新增表单、首启引导表单、不可逆操作 F4 确认与 R/D 快捷键）
+- 修改 `lix_core/tui.py`：顶栏 GUI 按钮条 `#gui-bar`、底部通知条 `#toast-bar`、CommandPalette 行点击与面板快捷键透传、控制面命令兼容拦截（C2）、`_system`/正文非代码段 Markdown 富文本渲染（E1）、主题切换/导入持久化、首启非模态引导提示（F3 轻量版）
+- 修改 `lix_core/session.py`：补 `rename_session` / `delete_session` 会话管理能力
+
 ## v10.0.0 (2027-01-02) — 全场景通用 Agent：执行引擎 / Team Agent / 跨端交互
 
 v10.0.0 是一次架构级大版本，把 Lix CLI 从单模型串行智能体升级为「并发执行引擎 + 多模型多角色协作 + 跨端互联 + 预算守卫」的全场景通用 Agent。全程经 G1-G6 阶段门与整机真机实测（839 passed / 30 skipped），规划案见 `docs/PLAN_v10.0.0.md`。

@@ -262,6 +262,31 @@ class SessionManager:
         sessions.sort(key=lambda s: s.updated_at, reverse=True)
         return sessions
 
+    # ── 管理操作（H4：重命名 / 删除）──
+    def rename_session(self, token: str, title: str) -> bool:
+        """重命名会话标题；token 支持完整 id 或前缀。"""
+        s = self.load(token)
+        if s is None or not (title or "").strip():
+            return False
+        s.title = title.strip()[:120]
+        try:
+            self._upsert_session_row(s)
+            return True
+        except sqlite3.Error:
+            return False
+
+    def delete_session(self, token: str) -> bool:
+        """删除指定会话（仅删 sessions 表，不动快照）。"""
+        s = self.load(token)
+        if s is None:
+            return False
+        try:
+            self._conn.execute("DELETE FROM sessions WHERE id=?", (s.id,))
+            self._conn.commit()
+            return True
+        except sqlite3.Error:
+            return False
+
     # ── 按 id 或序号解析 ──
     def resolve(self, token: str, sessions: list = None) -> Session:
         """token 可以是会话 id（含文件名去后缀）或列表序号(从1)。"""

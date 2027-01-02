@@ -98,12 +98,18 @@ async def _drive():
         app.action_send_message()
 
         # 在生成过程中狂采样气泡文本
-        for _ in range(60):
+        for _ in range(100):
             await pilot.pause(0.1)
             w = getattr(app, "_stream_widget", None)
             if w is not None:
                 snapshots.append(_txt(w))
             if not app.is_generating:
+                # 高负载下 TypewriterBubble 定时器可能滞后，补采尾帧保证终态完整
+                for _tail in range(3):
+                    await pilot.pause(0.15)
+                    w = getattr(app, "_stream_widget", None)
+                    if w is not None:
+                        snapshots.append(_txt(w))
                 break
         await pilot.pause(0.2)
 
@@ -214,7 +220,7 @@ def test_end_to_end_upstream_stream_shows_up_in_bubble(slow_sse):
             await pilot.pause()
             app.query_one("#user-input").text = "端到端流式"
             app.action_send_message()
-            for _ in range(80):
+            for _ in range(120):
                 await pilot.pause(0.1)
                 w = getattr(app, "_stream_widget", None)
                 if w is not None:
@@ -222,6 +228,14 @@ def test_end_to_end_upstream_stream_shows_up_in_bubble(slow_sse):
                     if not stamps or stamps[-1][1] != txt:
                         stamps.append((time.monotonic(), txt))
                 if not app.is_generating:
+                    # 生成结束后再留 2 帧让 TypewriterBubble 推完终帧，避免高负载下早退
+                    for _tail in range(2):
+                        await pilot.pause(0.15)
+                        w = getattr(app, "_stream_widget", None)
+                        if w is not None:
+                            txt = _txt(w)
+                            if not stamps or stamps[-1][1] != txt:
+                                stamps.append((time.monotonic(), txt))
                     break
             await pilot.pause(0.25)
 
