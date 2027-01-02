@@ -884,6 +884,47 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         pstate = _ensure_p(user_input) if callable(_ensure_p) else None
         complete_tool_turns = 0   # goal complete 后允许模型再做最多 2 轮工具/收尾输出
 
+        # ── v10.0.0 A2：四级预算守卫接入（§6.2）────────────────────────────
+        # 测试桩/非完整初始化路径无 budget_guard 时优雅降级为无预算模式
+        bg = getattr(self, 'budget_guard', None)
+        if bg is not None:
+            bg.mark_session_start()
+            bg.mark_task_start()
+        finalize_msg_shown = False
+
+        def _budget_finalize_break():
+            """预算触发：停发模型请求，输出本地确定性收尾（§6.3）后结束循环。"""
+            nonlocal finalize_msg_shown
+            if bg is None or finalize_msg_shown:
+                return False
+            ev = bg.check_trigger()
+            if ev is None:
+                return False
+            warn = bg.check_warn()
+            if warn:
+                self.event_log.emit("budget_warn", {
+                    "level": warn.trigger_level, "used_sec": round(warn.used_sec, 1),
+                    "budget_sec": warn.budget_sec})
+            self.event_log.emit("budget_finalized", {
+                "level": ev.trigger_level, "used_sec": round(ev.used_sec, 1),
+                "budget_sec": ev.budget_sec})
+            # 已完成项：本轮之前已回填的工具结果摘要；未完成项：当前批未完成调用
+            completed = [f"第 {loop_count + 1} 轮: 模型回复已回填"]
+            unfinished = []
+            for tc in tool_calls_snapshot:
+                unfinished.append({
+                    "id": tc.get("id", ""),
+                    "tool": tc.get("tool", tc.get("name", "")),
+                    "state": "未开始/超时",
+                    "reason": "budget",
+                })
+            msg = bg.build_finalize_message(completed, unfinished)
+            self._output(f"{Fore.YELLOW}{msg}{Style.RESET_ALL}")
+            self.shared_conversation_history.append({"role": "assistant", "content": msg})
+            finalize_msg_shown = True
+            return True
+        tool_calls_snapshot = []  # 本轮 FC 调用快照，供收尾未完成项列出
+
         while max_loops is None or loop_count < max_loops:
             # TUI Esc 真取消：轮间检查取消事件（CLI 下 _tui_cancel 不存在，行为不变）
             if getattr(self, '_tui_cancel', None) is not None and self._tui_cancel.is_set():
@@ -894,6 +935,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                     self._output(f"{Fore.YELLOW}[持续模式] 已达到预算硬顶"
                                  f"（{'时间' if pstate.stop_reason == 'budget_time' else 'Token'}），自动收尾退出。{Style.RESET_ALL}")
                     break
+            # v10.0.0：会话/任务级预算检查（触发即收尾，不再发模型请求）
+            if _budget_finalize_break():
+                break
+            if bg is not None:
+                bg.mark_turn_start()
             response = self._generate_response_with_animation(current_input, liugin_prompts=liugin_prompts)
             # 模型调用失败（API 错误 / 协议错误 / 连接失败 / 取消）：不当普通回答继续解析，
             # 记入历史后立即结束本轮，run_headless 据此判 exit 1
@@ -929,6 +975,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
             # ── 纯 FC 模式：只看 function calling ──
             fc_handled = self._handle_fc_response(processed_response, user_input)
+            # 更新快照供预算收尾列出未完成项
+            tool_calls_snapshot = list(getattr(self, "_last_fc_tool_calls", []))
             if fc_handled:
                 # FC 工具已执行，用结果继续循环
                 if pstate is not None and pstate.pending_rest:
@@ -1217,6 +1265,18 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         if not response or '_fc' not in response:
             return None
 
+        # ── v10.0.0 A1：并发执行器惰性构建 ────────────────────────────────
+        if getattr(self, '_runner', None) is None:
+            from .orchestration import ConcurrentToolRunner
+            event_log = getattr(self, 'event_log', None)
+            deadline_fn = getattr(self, '_budget_deadline_fn', None) or (lambda: float('inf'))
+            self._runner = ConcurrentToolRunner(self, deadline_fn, event_log or __import__('lix_core.orchestration.event_log', fromlist=['EventLog']).EventLog())
+
+        def _batch_cancel_token():
+            from .orchestration import BatchCancelToken
+            cancel_ev = getattr(self, '_tui_cancel', None)
+            return BatchCancelToken(cancel_ev)
+
         try:
             data = self._loads_json(response)
             if not data.get("_fc"):
@@ -1225,6 +1285,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             tool_calls = data.get("tool_calls", [])
             if not tool_calls:
                 return None
+            # v10.0.0：记录本轮 FC 调用快照，供预算收尾列出未完成项
+            self._last_fc_tool_calls = tool_calls
 
             # 记录 assistant 的 FC 消息到历史。
             # content 不能一律写 None：模型常常先讲一句「我先把目录改成 X」再发
@@ -1245,12 +1307,16 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             }
             self.shared_conversation_history.append(fc_history_entry)
 
-            # 执行每个工具调用
+            # ── v10.0.0 A1：并发执行器（§5.3 三阶段）──────────────────────
+            #   pre-flight 串行安全审查 → read 组并发 / write+exec 组串行 → 按下标回填
             from .multimodal import begin_tool_turn, take_pending_media, shrink_history_media
+            from .safety import tier_of
+            from .orchestration import ToolCallSpec
             caps = self._current_media_caps()
             proto = self._current_media_protocol()
-            results = []
-            for tc in tool_calls:
+            begin_tool_turn(caps, proto)
+            specs = []
+            for idx, tc in enumerate(tool_calls):
                 tool_name = tc.get("tool", tc.get("name", ""))
                 arguments = tc.get("arguments")
                 if not isinstance(arguments, dict):
@@ -1259,34 +1325,42 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                         arguments = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else {}
                     except (json.JSONDecodeError, TypeError):
                         arguments = {}
-                call_id = tc.get("id", "")
+                specs.append(ToolCallSpec(
+                    index=idx, call_id=tc.get("id", ""),
+                    tool_name=tool_name, arguments=arguments,
+                    tier=tier_of(tool_name, arguments)))
 
-                preview = json.dumps(arguments, ensure_ascii=False)
+            results = []
+            batch = self._runner.execute_batch(specs, cancel_token=_batch_cancel_token())
+            for spec in specs:
+                tc = tool_calls[spec.index]
+                call_id = spec.call_id
+                outcome = batch.outcomes[spec.index]
+
+                preview = json.dumps(spec.arguments, ensure_ascii=False)
                 # TUI 走 Rich 标记（[green]…[/]），CLI 直接 ANSI —— 非 TTY 下 colorama
                 # 会自动剥掉 ANSI，管道/评测日志里不会残留 [green] 这种字面量
                 if getattr(self, "tui_output_callback", None):
-                    self._output(f"[green]  FC 调用: {tool_name}({preview[:60]})[/]")
+                    self._output(f"[green]  FC 调用: {spec.tool_name}({preview[:60]})[/]")
                 else:
-                    self._output(f"{Fore.GREEN}  FC 调用: {tool_name}({preview[:60]}){Style.RESET_ALL}")
+                    self._output(f"{Fore.GREEN}  FC 调用: {spec.tool_name}({preview[:60]}){Style.RESET_ALL}")
 
                 # 通过插件管理器执行（结构化参数直通，不做字符串拼接）
                 _emit_evt = getattr(self, "_emit_tool_event", None)
                 if callable(_emit_evt):
-                    _emit_evt(tool_name, preview, "calling")
-                begin_tool_turn(caps, proto)
-                result = self._execute_tool_by_name(tool_name, arguments)
-                media_parts = take_pending_media()
-                is_err = self._is_tool_error(result)
-                if is_err:
-                    logger.warning(f"工具 {tool_name} 返回错误: {str(result)[:300]}")
+                    _emit_evt(spec.tool_name, preview, "calling")
                 if callable(_emit_evt):
-                    _emit_evt(tool_name, preview, "error" if is_err else "success", result)
+                    _emit_evt(spec.tool_name, preview,
+                              "error" if not outcome.ok else "success",
+                              outcome.result_text)
+                if not outcome.ok:
+                    logger.warning(f"工具 {spec.tool_name} 返回错误: {str(outcome.result_text)[:300]}")
 
-                text_result = result if result else "执行完成"
+                text_result = outcome.result_text if outcome.result_text else "执行完成"
                 # 勾选了对应能力时，read 的媒体内容以多模态 part 回传给模型；
                 # 循环回显仍只带文本摘要，避免 base64 重复进入下一轮 user 输入。
-                tool_content = ([{"type": "text", "text": text_result}] + media_parts
-                                if media_parts else text_result)
+                tool_content = ([{"type": "text", "text": text_result}] + outcome.media_parts
+                                if outcome.media_parts else text_result)
                 tool_result_msg = {
                     "role": "tool",
                     "tool_call_id": call_id,
@@ -1294,7 +1368,7 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 }
                 self.shared_conversation_history.append(tool_result_msg)
 
-                results.append(f"[{tool_name}]: {text_result}")
+                results.append(f"[{spec.tool_name}]: {text_result}")
 
             # 旧媒体只保留最近 2 条，其余就地降为文本占位，避免每轮重发全历史时
             # 反复携带同一份 base64 撑爆上下文。
@@ -1359,7 +1433,8 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 return True
         return False
 
-    def _execute_tool_by_name(self, tool_name: str, arguments=None) -> str:
+    def _execute_tool_by_name(self, tool_name: str, arguments=None,
+                              safety_prechecked: bool = False) -> str:
         """根据名称执行工具（FC 调用路径）
 
         参数是结构化 dict，原样透传给 Skill 的 execute(**kwargs)。
@@ -1367,6 +1442,10 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
         插件 handler 可能返回 ToolResult / dict / str，
         这里统一归一成 str，保证调用方能安全做切片与拼接。
+
+        safety_prechecked（v10.0.0 编排层专用）：为 True 时跳过内部安全审查，
+        调用方（ConcurrentToolRunner）已在 pre-flight 阶段串行做过审查。
+        默认 False，行为与 9.x 完全一致，所有既有调用方零改动。
         """
         from .tool_result import normalize_tool_text
 
@@ -1428,10 +1507,13 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 return invalid
 
         # 3. 安全审查（确定性规则，0 次模型请求；直接传 dict，不再拍平 JSON）
-        safety = get_safety()
-        allowed, msg = safety.check(tool_name, args_dict)
-        if not allowed:
-            return f"操作被拒绝: {msg}"
+        #    编排层并发执行器已在 pre-flight 串行审查过（safety_prechecked=True），
+        #    此处跳过以避免重复确认；默认路径照常审查，行为与 9.x 一致。
+        if not safety_prechecked:
+            safety = get_safety()
+            allowed, msg = safety.check(tool_name, args_dict)
+            if not allowed:
+                return f"操作被拒绝: {msg}"
 
         # 4. 执行（插件与内置工具统一走 Skill handler）
         if tool and 'handler' in tool:
@@ -2557,6 +2639,12 @@ def main():
         os.environ['LIX_PERSISTENT_BUDGET'] = str(opts.persistent_budget)
     if getattr(opts, 'persistent_max_tokens', None):
         os.environ['LIX_PERSISTENT_MAX_TOKENS'] = str(opts.persistent_max_tokens)
+    # v10.0.0 §6.5：预算 CLI 参数转 env（resolve_budget 显式解析，优先级 CLI > config > env）
+    for _lvl, _attr in (("SESSION", "budget_session"), ("TASK", "budget_task"),
+                        ("TURN", "budget_turn"), ("TOOL", "budget_tool")):
+        _v = getattr(opts, _attr, None)
+        if _v is not None:
+            os.environ['LIX_BUDGET_' + _lvl] = str(_v)
     prompt = opts.prompt
     if not prompt and opts.prompt_file:
         try:
@@ -2641,5 +2729,14 @@ def _parse_cli_args(argv):
     parser.add_argument("--persistent-max-tokens", dest="persistent_max_tokens", type=int, default=None,
                         help="持续模式 token 预算硬顶（0/不传=不按 token 封顶，仍受时间预算约束）")
     parser.add_argument("-q", "--quiet", action="store_true", help="不打印启动横幅")
+    # v10.0.0 §6.5：四级时间预算（秒；0=关闭该级）
+    parser.add_argument("--budget-session", dest="budget_session", type=int, default=None,
+                        help="会话总时长预算（秒），0=关闭")
+    parser.add_argument("--budget-task", dest="budget_task", type=int, default=None,
+                        help="单条任务预算（秒），0=关闭")
+    parser.add_argument("--budget-turn", dest="budget_turn", type=int, default=None,
+                        help="单轮预算（秒），0=关闭")
+    parser.add_argument("--budget-tool", dest="budget_tool", type=int, default=None,
+                        help="单工具调用预算（秒），0=关闭")
     opts, _unknown = parser.parse_known_args(argv)
     return opts

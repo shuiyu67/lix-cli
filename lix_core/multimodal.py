@@ -65,6 +65,10 @@ _current_caps: ContextVar[Dict[str, bool]] = ContextVar(
     "lix_media_caps", default={"image": False, "audio": False, "video": False})
 _current_protocol: ContextVar[str] = ContextVar("lix_media_protocol", default="openai_chat")
 
+# v10.0.0 §5.4：调用级媒体隔离。ThreadPoolExecutor 不复制主线程 context，
+# worker 复用会残留 ContextVar 值，因此用 ToolInvocationContext 在 worker 线程内绑定。
+_active_invocation: ContextVar[Any] = ContextVar("lix_active_invocation", default=None)
+
 
 def begin_tool_turn(caps: Dict[str, bool], protocol: str = "openai_chat") -> None:
     """开始一次工具调用前设置模型能力与线缆协议，并清空上一轮待回传媒体。"""
@@ -78,6 +82,35 @@ def take_pending_media() -> List[Dict[str, Any]]:
     parts = _pending_media.get() or []
     _pending_media.set([])
     return parts
+
+
+# ── v10.0.0 §5.4 调用级媒体隔离 ──────────────────────────────────────────
+
+def bind_invocation(ctx) -> tuple:
+    """worker 线程内调用：在本线程 context 上绑定调用级媒体上下文，返回重置 token。
+
+    ctx: ToolInvocationContext（orchestration/contracts.py）。
+    """
+    tok_inv = _active_invocation.set(ctx)
+    tok_caps = _current_caps.set(dict(ctx.caps))
+    tok_proto = _current_protocol.set(ctx.protocol or "openai_chat")
+    tok_media = _pending_media.set(ctx.pending_media)
+    return (tok_inv, tok_caps, tok_proto, tok_media)
+
+
+def end_invocation(tokens: tuple) -> None:
+    """逐个 .reset(token)，保证线程复用无残留（§5.4）。"""
+    for tok in tokens:
+        try:
+            if tok is not None and getattr(tok, "var", None) is not None:
+                tok.var.reset(tok)
+        except ValueError:
+            # token 已不在当前 context：worker 复用时旧值已被覆盖，忽略（reset 目标已失效）
+            pass
+
+
+def current_invocation():
+    return _active_invocation.get()
 
 
 def current_caps() -> Dict[str, bool]:

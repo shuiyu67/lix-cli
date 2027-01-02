@@ -159,7 +159,14 @@ class ToolMixin:
             return {"result": f"处理工具调用时出错: {e}"}
 
     def process_tool_calls_concurrent(self, tool_calls_list):
-        """并发批量执行工具调用，按顺序返回结果"""
+        """并发批量执行工具调用，按顺序返回结果
+
+        .. deprecated:: v10.0.0
+            已被 orchestration/concurrent_runner.py 的 ConcurrentToolRunner 取代
+            （三阶段：pre-flight 安全审查 → read 组并发 / write+exec 组串行 →
+            按下标回填，且 worker 内禁止写历史）。本方法保留仅为 9.x 兼容面，
+            不再被主链路调用。
+        """
         if not tool_calls_list:
             return []
 
