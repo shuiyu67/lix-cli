@@ -762,9 +762,11 @@ if TEXTUAL_AVAILABLE:
 
         def on_mount(self):
             self._running = True
-            self.set_interval(0.08, self._animate)
+            # 注意：方法名不能用 _animate——Textual Widget.__init__ 里有同名
+            # 实例属性（BoundAnimator），会把类方法盖掉导致定时器注册到 None。
+            self.set_interval(0.08, self._spin_tick)
 
-        def _animate(self):
+        def _spin_tick(self):
             if not self._running:
                 return
             spinner = self.FRAMES[self._frame % len(self.FRAMES)]
@@ -836,6 +838,11 @@ if TEXTUAL_AVAILABLE:
         FINISH_FRACTION = 0.15   # 收尾时每帧吃掉剩余量的比例（≈7 帧打完）
         CATCHUP_THRESHOLD = 300  # 落后超过这个字符数就开始提速
         RATE_WINDOW = 6          # 用最近 N 次 feed 间隔估算模型流速
+        # ── 长文降帧：文本越长，Static.update 全量重排越贵（O(全文)），
+        #    固定 22fps 会在长回答尾段拖死 UI。超过阈值后限制渲染频率，
+        #    跳过的帧里照常攒字（_chars_per_tick 按真实 dt 补偿），观感不变。
+        LONG_TEXT = 4000         # 超过这个字符数进入降帧模式
+        TICK_LONG = 0.11         # 降帧后的最小渲染间隔（≈9fps）
 
         def __init__(self, **kwargs):
             super().__init__("", markup=False, **kwargs)
@@ -847,6 +854,8 @@ if TEXTUAL_AVAILABLE:
             self._feed_times = []   # 最近几次 feed 的到达时刻
             self._feed_chars = []   # 对应的增量字符数
             self._finished = False   # 流是否已结束（结束后才允许停表）
+            self._last_tick_at = 0.0  # 上一帧时刻（降帧 dt 补偿用）
+            self._last_render = 0.0   # 上一次真正重排的时刻（长文降帧用）
 
         # ── 对外接口 ──
 
@@ -960,9 +969,11 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     pass
 
-        def _chars_per_tick(self) -> int:
+        def _chars_per_tick(self, dt=None) -> int:
             """算这一帧该显示多少字符。
 
+            dt: 距上一帧的真实间隔（秒）。降帧跳过的帧会累计进 dt，
+            每帧字符数按 dt 补偿，保证长文降帧后总显示速度不掉。
             基准是模型自己的吐字速度（换算到每帧），
             再叠加「落后兜底」加速：落后越多越快，但有上限。
 
@@ -970,11 +981,12 @@ if TEXTUAL_AVAILABLE:
             用 DEFAULT_CPS 这个温和的默认值——
             不能瞬间全显示，那样就退回「整块蹦出来」的老观感了。
             """
+            frame = dt if (dt and dt > 0) else self.TICK
             # ① 跟随模型流速：模型每帧吐多少就显示多少
             cps = self._model_cps()
             if cps <= 0:
                 cps = self.DEFAULT_CPS
-            per_tick = cps * self.TICK
+            per_tick = cps * frame
 
             # ② 落后兜底：落后越多越快，避免长回答永远追不上
             lag = self._recv - self._shown
@@ -983,9 +995,12 @@ if TEXTUAL_AVAILABLE:
                 per_tick *= max(1.0, factor)
 
             per_tick = max(self.MIN_CHARS_PER_TICK, per_tick)
-            return int(min(self.MAX_CHARS_PER_TICK, per_tick))
+            # 降帧时每帧上限也要按帧长放大，否则总速率被卡死
+            cap = int(self.MAX_CHARS_PER_TICK * max(1.0, frame / self.TICK))
+            return int(min(cap, per_tick))
 
         def _tick(self):
+            import time as _time
             if self._shown >= self._recv:
                 # 显示已追平收到的内容。
                 # 注意：这时不能停表——流还没结束，只是暂时没新内容，
@@ -1000,11 +1015,20 @@ if TEXTUAL_AVAILABLE:
                             pass
                     self.stop()
                 return
+            now = _time.monotonic()
+            dt = now - self._last_tick_at if self._last_tick_at else self.TICK
+            self._last_tick_at = now
+            # 长文降帧：未到最小渲染间隔就跳过本帧（字照攒，dt 会补偿）
+            if len(self._text) > self.LONG_TEXT:
+                min_dt = self.TICK_LONG if not self._finished else 0.0
+                if now - self._last_render < min_dt:
+                    return
+            self._last_render = now
             if self._finished:
                 # 收尾模式：按剩余量的比例吃，快速打完但不是瞬间全出
                 n = self._finish_step()
             else:
-                n = self._chars_per_tick()
+                n = self._chars_per_tick(min(dt, 0.5))
             self._shown = min(self._recv, self._shown + n)
             self._render_shown()
 
@@ -1057,10 +1081,24 @@ if TEXTUAL_AVAILABLE:
             super().__init__("", **kwargs)
             self._buf = ""
             self._open = False
+            self._last_paint = 0.0   # 上次重画时刻（重画节流用）
 
         # ── 流式追加 ──
         def append(self, chunk):
+            # 节流：流式分片可能每秒几十片，收起态虽只画一行，
+            # 但每次 update 仍是一次刷新周期。100ms 内的重画直接跳过，
+            # 最后一片由 flush_paint / 下一次 append 兜底补画。
+            import time as _time
             self._buf += str(chunk)
+            now = _time.monotonic()
+            if now - self._last_paint < 0.1:
+                return
+            self.flush_paint()
+
+        def flush_paint(self):
+            """立即重画（流收尾/展开收起时调用，保证最终状态正确）"""
+            import time as _time
+            self._last_paint = _time.monotonic()
             self._repaint()
 
         @property
@@ -1097,7 +1135,7 @@ if TEXTUAL_AVAILABLE:
         # ── 折叠/展开 ──
         def toggle(self):
             self._open = not self._open
-            self._repaint()
+            self.flush_paint()
 
         def on_click(self):
             self.toggle()
@@ -2267,6 +2305,13 @@ if TEXTUAL_AVAILABLE:
             self.cli.tui_output_callback = self._tui_push
             # 等待阶段桥：cli 每轮请求、每次工具执行前后调它（见 _tui_stage）
             self.cli.tui_stage_callback = self._tui_stage
+            # 流式分片缓冲：引擎线程只入队，本定时器 66ms 统一 flush（防 UI 消息洪泛）
+            import threading as _threading
+            self._stream_pending = []
+            self._stream_pending_lock = _threading.Lock()
+            self._think_pending = []
+            self._think_pending_lock = _threading.Lock()
+            self.set_interval(0.066, self._stream_flush)
             self.set_interval(0.1, self._tick_stage)
             self.set_interval(0.5, self._tick_inspector)
             self._init_vim_mode()
@@ -2292,7 +2337,11 @@ if TEXTUAL_AVAILABLE:
             except Exception:
                 return
             cfg = getattr(self.cli, "config", None)
-            enabled = True
+            # 默认关：vim 模态编辑对非 vim 用户是个陷阱——误按 Esc 进
+            # NORMAL 后，字母被当 vim 指令吞掉（x 还会删字），表现为
+            # 「打字输不进去」。需要的用户用 /vim 开，或配置文件
+            # 写 vim_mode: true。
+            enabled = False
             if isinstance(cfg, dict) and "vim_mode" in cfg:
                 enabled = bool(cfg["vim_mode"])
             ta.vim_enabled = enabled
@@ -6105,64 +6154,122 @@ if TEXTUAL_AVAILABLE:
         _ansi_pat = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
         def _tui_stream_delta(self, chunk):
-            """引擎线程回调：把流式增量喂给打字机气泡（chunk=None 表示丢弃）"""
-            # 到达时刻必须在引擎线程取：_apply 里是 UI 线程，
-            # 同一轮多片会被批处理成同一时刻，速率就估不出来了。
-            arrived_at = None
-            if chunk is not None:
-                import time as _time
-                arrived_at = _time.monotonic()
+            """引擎线程回调：只把分片塞进缓冲，UI 侧 66ms 定时器统一 flush。
 
-            def _apply():
-                if chunk is None:
-                    self._stream_discard()
-                    return
-                # 标记：这一轮正文已经流式上屏了，收尾时不要再整段重发一遍
-                self._stream_discarded = False
+            旧实现每分片一次 call_from_thread + query_one + scroll_end，
+            effort=max 思考流每秒几十片会把 UI 消息队列打满 → 输入卡顿。
+            现在引擎线程只做一次加锁 append（微秒级），重活全在定时器帧里。
+            """
+            import time as _time
+            arrived_at = _time.monotonic() if chunk is not None else None
+            try:
+                with self._stream_pending_lock:
+                    self._stream_pending.append((chunk, arrived_at))
+            except Exception:
+                # 缓冲不可用（不应发生）时退回旧路径，至少不丢内容
+                def _fallback():
+                    self._stream_feed_one(str(chunk) if chunk is not None else "",
+                                          arrived_at, discard=(chunk is None))
+                    self._scroll_chat_end()
                 try:
-                    self.cli._stream_echoed = True
+                    self.call_from_thread(_fallback)
                 except Exception:
                     pass
-                self._stream_buf = getattr(self, "_stream_buf", "") + str(chunk)
-                w = getattr(self, "_stream_widget", None)
-                if w is None:
-                    self._remove_typing_indicator()
-                    self._remove_thinking()
-                    w = TypewriterBubble(classes="msg-ai")
-                    self._stream_widget = w
-                    self._append(w)
-                # 只喂增量，显示节奏交给气泡自己的定时器
+
+        def _stream_feed_one(self, text, arrived_at, discard=False):
+            """把一个分片落进 UI（UI 线程调用）。discard=True 表示丢弃本轮正文。"""
+            if discard:
+                self._stream_discard()
+                return
+            # 标记：这一轮正文已经流式上屏了，收尾时不要再整段重发一遍
+            self._stream_discarded = False
+            try:
+                self.cli._stream_echoed = True
+            except Exception:
+                pass
+            self._stream_buf = getattr(self, "_stream_buf", "") + text
+            w = getattr(self, "_stream_widget", None)
+            if w is None:
+                self._remove_typing_indicator()
+                self._remove_thinking()
+                w = TypewriterBubble(classes="msg-ai")
+                self._stream_widget = w
+                self._append(w)
+            # 只喂增量，显示节奏交给气泡自己的定时器
+            try:
+                w.feed(text, arrived_at)
+            except Exception:
+                # 气泡不可用时退化为整段刷新（旧行为，至少不丢内容）
                 try:
-                    w.feed(str(chunk), arrived_at)
+                    w.update(self._stream_buf)
                 except Exception:
-                    # 气泡不可用时退化为整段刷新（旧行为，至少不丢内容）
+                    pass
+
+        def _stream_flush(self):
+            """UI 定时器（66ms）：统一处理正文流与思考流的积压分片。
+
+            空缓冲时直接返回（空闲期每帧只是一次函数调用）。
+            """
+            # ── 正文流 ──
+            try:
+                with self._stream_pending_lock:
+                    pending = self._stream_pending
+                    self._stream_pending = []
+            except Exception:
+                pending = []
+            if pending:
+                for chunk, arrived_at in pending:
                     try:
-                        w.update(self._stream_buf)
+                        self._stream_feed_one(
+                            str(chunk) if chunk is not None else "",
+                            arrived_at,
+                            discard=(chunk is None))
                     except Exception:
                         pass
-                try:
-                    self.query_one("#chat-scroll").scroll_end(animate=False)
-                except Exception:
-                    pass
-
+                self._scroll_chat_end()
+            # ── 思考流 ──
             try:
-                self.call_from_thread(_apply)
-            except RuntimeError:
-                try:
-                    self.call_after_refresh(_apply)
-                except Exception:
-                    pass
+                with self._think_pending_lock:
+                    think = self._think_pending
+                    self._think_pending = []
+            except Exception:
+                think = []
+            if think:
+                w = getattr(self, "_think_widget", None)
+                if w is None:
+                    try:
+                        self._remove_typing_indicator()
+                        w = ThinkingBlock()
+                        self._think_widget = w
+                        self._append(w)
+                    except Exception:
+                        w = None
+                if w is not None:
+                    try:
+                        w.append("".join(think))
+                    except Exception:
+                        pass
+                self._scroll_chat_end()
+
+        def _scroll_chat_end(self):
+            """聊天区滚到底（animate=False）。flush 帧里每批只调一次。"""
+            try:
+                self.query_one("#chat-scroll").scroll_end(animate=False)
             except Exception:
                 pass
 
         def _stream_finish(self):
             """流结束：把打字机气泡里没显示完的内容一次补齐。
 
+            先同步冲掉引擎线程还压在缓冲里的末尾分片，再进入收尾，
+            保证 finish 的补齐计算包含全部内容。
             本方法由 UI 线程的 call_after_refresh 调用（见 _generate 的 finally），
-            而 feed 走的是 call_from_thread（引擎线程）——两者最终都排进同一个
-            UI 消息队列，因此这里同步执行即可，不必再套一层调度：
-            队列里排在前面的 feed 会先执行完，finish 再补齐，不会丢尾部文字。
+            而缓冲写入走引擎线程锁——这里同步冲一次即可，不会丢尾部文字。
             """
+            try:
+                self._stream_flush()
+            except Exception:
+                pass
             w = getattr(self, "_stream_widget", None)
             if w is None:
                 return
@@ -6228,36 +6335,18 @@ if TEXTUAL_AVAILABLE:
                 self._tui_thinking_delta(text)
 
         def _tui_thinking_delta(self, chunk):
-            """引擎线程回调：思考增量（流式）→ 可折叠思考块实时追加。
+            """引擎线程回调：思考增量只入缓冲（UI 侧 66ms 定时器统一 flush）。
 
-            收起态下每片只改标题里的字数与末尾一句，所以「流」本身可见，
+            收起态下 flush 帧只改标题里的字数与末尾一句，「流」本身可见，
             又不会把整屏刷掉；用户点一下就地展开看全文。
             """
-            def _apply():
-                self._remove_typing_indicator()
-                w = self._think_widget
-                if w is None:
-                    try:
-                        w = ThinkingBlock()
-                        self._think_widget = w
-                        self._append(w)
-                    except Exception:
-                        return
-                try:
-                    w.append(chunk)
-                except Exception:
-                    pass
-                try:
-                    self.query_one("#chat-scroll").scroll_end(animate=False)
-                except Exception:
-                    pass
+            if chunk is None or chunk == "":
+                return
             try:
-                self.call_from_thread(_apply)
-            except RuntimeError:
-                try:
-                    self.call_after_refresh(_apply)
-                except Exception:
-                    pass
+                with self._think_pending_lock:
+                    self._think_pending.append(str(chunk))
+            except Exception:
+                pass
             except Exception:
                 pass
 
