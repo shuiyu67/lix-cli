@@ -1299,3 +1299,68 @@ def test_gui_bar_buttons_render_visible_text():
                 assert label in svg, f"按钮文字 {label!r} 未出现在渲染输出中"
 
     asyncio.run(_run())
+
+
+def test_ctrl_p_enter_executes_palette_command():
+    """Ctrl+P 面板条目为 5 元组，回车必须真的执行所选命令（不是只关闭面板）。"""
+    async def _run():
+        app = LixTUI(_cli())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.2)
+            app._exit_home()
+            await pilot.pause(0.2)
+            before = len(app.query("#chat-scroll *"))
+            await pilot.press("ctrl+p")
+            await pilot.pause(0.2)
+            pal = app.query_one("#pal-overlay")
+            assert pal.is_open()
+            app.query_one("#pal-input").value = "/help"
+            await pilot.pause(0.2)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            assert not pal.is_open()
+            assert len(app.query("#chat-scroll *")) > before, "回车未执行所选命令"
+            assert "命令" in app.export_screenshot()
+
+    asyncio.run(_run())
+
+
+def test_streaming_response_upgrades_to_markdown():
+    """流式正文结束后必须升级为 Markdown 富文本（E1），同时保留纯文本内容。"""
+    import time
+    from rich.markdown import Markdown
+    from tests.test_tui_streaming import _txt
+
+    md_text = "# 标题一\n\n**加粗重点** 和 `行内代码`\n\n- 条目 A\n- 条目 B"
+
+    class _MdStreamCli(_StreamCli):
+        def process_conversation(self, user_input):
+            cb = self.current_engine.stream_callback
+            for i in range(0, len(md_text), 24):
+                cb(md_text[i:i + 24])
+                time.sleep(0.01)
+
+    async def _run():
+        app = LixTUI(_MdStreamCli())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.2)
+            app.query_one("#user-input").text = "给一段 markdown"
+            app.action_send_message()
+            for _ in range(60):
+                await pilot.pause(0.1)
+                if not app.is_generating:
+                    break
+            for _ in range(40):
+                w = getattr(app, "_stream_widget", None)
+                if w is not None and getattr(w, "_md_renderable", None) is not None:
+                    break
+                await pilot.pause(0.15)
+            w = getattr(app, "_stream_widget", None)
+            assert w is not None
+            assert isinstance(getattr(w, "_md_renderable", None), Markdown)
+            assert md_text in _txt(w), "纯文本内容应保留供复制/测试"
+            svg = app.export_screenshot()
+            assert "标题一" in svg and "加粗重点" in svg
+            assert "font-weight: bold" in svg
+
+    asyncio.run(_run())

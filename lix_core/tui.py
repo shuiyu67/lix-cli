@@ -893,6 +893,18 @@ if TEXTUAL_AVAILABLE:
             self._finished = False   # 流是否已结束（结束后才允许停表）
             self._last_tick_at = 0.0  # 上一帧时刻（降帧 dt 补偿用）
             self._last_render = 0.0   # 上一次真正重排的时刻（长文降帧用）
+            self._md_renderable = None  # 流式收尾后升级为 Markdown 富文本渲染
+
+        def promote_markdown(self, renderable):
+            """流式打字完成后切换为 Markdown 富文本渲染；content 仍保留纯文本供复制/测试。"""
+            self._md_renderable = renderable
+            self.add_class("md-body")
+            self.refresh()
+
+        def render(self):
+            if self._md_renderable is not None:
+                return self._md_renderable
+            return super().render()
 
         # ── 对外接口 ──
 
@@ -4489,8 +4501,9 @@ if TEXTUAL_AVAILABLE:
             def _on_pick(pick):
                 if not pick:
                     return
-                label, desc, kind, payload = pick
                 try:
+                    # _palette_items 产出 5 元组（含详情），取前 4 位兼容旧 4 元组调用
+                    label, desc, kind, payload = pick[:4]
                     if kind == "cmd":
                         self._handle_command(f"/{payload}")
                     elif kind == "engine":
@@ -6604,7 +6617,22 @@ if TEXTUAL_AVAILABLE:
             if w is None:
                 return
             try:
-                w.finish()
+                w.finish(callback=lambda: self._promote_stream_markdown(w))
+            except Exception:
+                pass
+
+        def _promote_stream_markdown(self, w):
+            """流式正文打完后升级为 Markdown 富文本（E1）——流式路径下 _display_response
+            不再重发整段正文，若这里不升级，用户看到的 AI 回复就永远是纯文本。"""
+            if getattr(self, "_stream_widget", None) is not w:
+                return
+            text = getattr(w, "_text", "") or getattr(self, "_stream_buf", "")
+            if not text or not text.strip():
+                return
+            try:
+                from rich.markdown import Markdown
+                w.promote_markdown(Markdown(
+                    text, code_theme=self._code_theme(), hyperlinks=False))
             except Exception:
                 pass
 
