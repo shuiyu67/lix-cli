@@ -4,9 +4,12 @@
 错误码（TEAM_DISABLED/TEAM_INVALID_SELECTION/TEAM_PLAN_STALE/TEAM_NON_INTERACTIVE）。
 """
 import json
+from pathlib import Path
 
 from plugins.team_agent import TeamAgentPlugin
 from lix_core.orchestration import ModelProbeResult
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _probe_result(name, health="healthy", source="config"):
@@ -164,3 +167,29 @@ def test_unknown_subcommand():
     p.state.enable()
     out = p.command_handler("bogus")
     assert "TEAM_PROBE_FAILED" in out or "未知子命令" in out
+
+
+def test_unified_manager_registers_team_command(tmp_path):
+    """统一工具管理器必须加载命令型插件并注册 /team，且不把它塞进模型工具表。"""
+    import shutil
+    import unified_tool_manager
+
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    shutil.copy2(ROOT / "plugins" / "team_agent.py", plugins_dir / "team_agent.py")
+    (tmp_path / "plugins_config.py").write_text(
+        "ENABLE_TEAM_AGENT = True\n", encoding="utf-8")
+
+    class StubCli:
+        def __init__(self):
+            self.liugin_commands = {}
+
+        def register_liugin_command(self, name, handler):
+            self.liugin_commands[name] = handler
+
+    cli = StubCli()
+    um = unified_tool_manager.UnifiedToolManager(cli)
+    um._load_plugins(str(plugins_dir))
+    assert "team" in cli.liugin_commands
+    assert "team_agent" not in um._tools
+    assert "TEAM_DISABLED" in cli.liugin_commands["team"]("status")

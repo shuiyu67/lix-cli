@@ -160,6 +160,14 @@ class UnifiedToolManager:
                     continue
 
                 if not issubclass(plugin_class, Skill):
+                    # 命令型插件：仅通过 set_cli 注册斜杠命令，不作为模型工具暴露。
+                    # 与 LiuginManager 分支保持一致（后者本就支持非 Skill 的 set_cli 插件）。
+                    if hasattr(plugin_class, 'command_handler') and hasattr(plugin_class, 'set_cli'):
+                        plugin_instance = plugin_class()
+                        if self.cli:
+                            plugin_instance.set_cli(self.cli)
+                        vprint(f"{Fore.GREEN}已加载插件 (command): {plugin_name}{Style.RESET_ALL}")
+                        continue
                     print(f"{Fore.RED}插件 '{plugin_name}' 未继承 Skill 基类，已跳过"
                           f"{Style.RESET_ALL}")
                     continue
