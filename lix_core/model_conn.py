@@ -180,7 +180,7 @@ class ModelConnection:
             self.max_output = int(entry.get("max_output") or 0)
         except (TypeError, ValueError):
             self.max_output = 0
-        self.image_input = bool(entry.get("image_input", False))
+        self.image_input = bool(entry.get("image_input", True))  # v10.0.0 默认开（model_registry MODEL_EXTRA_DEFAULTS 同步）
         self.video_input = bool(entry.get("video_input", False))
         self.audio_input = bool(entry.get("audio_input", False))
         # 思考能力：是否支持 + 可选挡位 + 当前挡位
@@ -275,7 +275,7 @@ class ModelConnection:
             self.protocol = normalize_protocol(m.get("protocol"))
         except Exception:
             self.protocol = "openai_chat"
-        self.image_input = bool(m.get("image_input", False))
+        self.image_input = bool(m.get("image_input", True))  # v10.0.0 默认开
         self.video_input = bool(m.get("video_input", False))
         self.audio_input = bool(m.get("audio_input", False))
         self.thinking = bool(m.get("thinking", False))

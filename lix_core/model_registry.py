@@ -28,7 +28,7 @@ MODEL_EXTRA_DEFAULTS = {
     "last_used_at": 0,         # 最近一次被切成当前模型的时间（epoch 秒）；0 = 从未
     "max_input": 131072,       # 上下文（token）；= 128K，用户未填时的兜底
     "max_output": 4096,        # 最大输出（token）
-    "image_input": False,      # 支持图片输入
+    "image_input": True,       # 支持图片输入（v10.0.0 起默认开：能力由协商/探测校验，不支持时服务端报错可回退）
     "video_input": False,      # 支持视频输入
     "audio_input": False,      # 支持音频输入
     "thinking": False,         # 支持思考（推理）
