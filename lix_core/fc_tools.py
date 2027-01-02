@@ -43,8 +43,13 @@ def mcp_to_openai_tools(plugin_manager) -> List[Dict]:
             if fc_def:
                 tools.append(fc_def)
 
-    # 追加内置工具（memory 等）
-    builtin_tools = _get_builtin_tools()
+    # 追加内置工具（memory 等）；极简模式只保留 shell + str_replace_editor，不追加
+    try:
+        from .minimal_tools import is_minimal_enabled
+        minimal = is_minimal_enabled()
+    except Exception:
+        minimal = False
+    builtin_tools = [] if minimal else _get_builtin_tools()
     tools.extend(builtin_tools)
 
     # ── 去重：同名工具只保留首个 ──

@@ -69,6 +69,22 @@ class UnifiedToolManager:
 
     def initialize(self, plugins_dir: str = "plugins", skills_dir: str = "skills") -> None:
         """初始化并加载所有工具"""
+        from lix_core.minimal_tools import is_minimal_enabled, register_minimal_tools, \
+            SHELL_TOOL_NAME, EDITOR_TOOL_NAME
+        if is_minimal_enabled():
+            self._plugins_dir = plugins_dir
+            self._skills_dir = skills_dir
+            register_minimal_tools(self)
+            try:
+                from lix_core.config import headless_requested as _hr
+                _q = _hr()
+            except Exception:
+                _q = False
+            if not _q:
+                print(f"{Fore.GREEN}已启用极简模式{Style.RESET_ALL}：仅加载 2 个工具 "
+                      f"{Fore.CYAN}{SHELL_TOOL_NAME}, {EDITOR_TOOL_NAME}{Style.RESET_ALL}"
+                      f"{Fore.BLACK}{Style.BRIGHT}（无插件/Skills/MCP/记忆注入）{Style.RESET_ALL}")
+            return
         self._plugins_dir = plugins_dir
         self._skills_dir = skills_dir
         self._load_plugins(plugins_dir)
@@ -851,47 +867,82 @@ class UnifiedToolManager:
         return tools
 
     def search_tools(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """搜索工具"""
-        query_lower = query.lower()
-        query_normalized = query_lower.replace('-', '').replace('_', '').replace(' ', '')
-        matches = []
+        """搜索工具：支持多词、自然语言与下划线/连字符混合查询，附带完整 input_schema。"""
+        import re as _re
+        q = (query or "").strip()
+        if not q:
+            return []
+        query_lower = q.lower()
+        tokens = self._expand_query_tokens(query_lower)
 
+        matches = []
         for tool in self._tools.values():
-            score = self._score_tool_match(tool, query_lower, query_normalized)
+            score = self._score_tokens(tool, tokens, query_lower)
             if score > 0:
+                mcp_def = tool.get('mcp_definition') or {}
+                input_schema = (mcp_def.get('inputSchema')
+                                or (tool.get('tool_definition') or {}).get('function', {}).get('parameters')
+                                or {})
                 matches.append({
                     'name': tool['name'],
                     'description': tool['description'],
                     'usage': tool.get('usage', ''),
-                    'keywords': [kw.lower() for kw in tool.get('keywords', [])],
-                    'protocol': tool['protocol'],
+                    'keywords': list(tool.get('keywords', [])),
+                    'protocol': tool.get('protocol', 'skill'),
                     'instance': tool.get('instance'),
+                    'input_schema': input_schema,
                     'score': score
                 })
 
         matches.sort(key=lambda x: x['score'], reverse=True)
         return matches[:limit]
 
-    def _score_tool_match(self, tool: Dict, query_lower: str, query_normalized: str) -> int:
-        """计算工具匹配分数"""
-        score = 0
-        name = tool.get('name', '').lower()
-        name_normalized = name.replace('-', '').replace('_', '')
-        desc = tool.get('description', '').lower()
-        keywords = [kw.lower() for kw in tool.get('keywords', [])]
+    @staticmethod
+    def _expand_query_tokens(query_lower: str):
+        import re as _re
+        raw = _re.findall(r'[a-z0-9]+|[\u4e00-\u9fff]+', query_lower)
+        tokens = []
+        for t in raw:
+            if t not in tokens:
+                tokens.append(t)
+            # 连续中文长段补充 2 字滑窗子词，解决「文件读取」不在整句描述中的漏召回
+            if len(t) >= 3 and all('\u4e00' <= ch <= '\u9fff' for ch in t):
+                for i in range(len(t) - 1):
+                    sub = t[i:i + 2]
+                    if sub not in tokens:
+                        tokens.append(sub)
+        return tokens
 
-        if query_lower == name or query_normalized == name_normalized:
-            score += 100
-        elif query_normalized in name_normalized or query_lower in name:
-            score += 50
-        if query_lower in desc:
-            score += 30
-        for kw in keywords:
-            kw_normalized = kw.replace('-', '').replace('_', '')
-            if query_lower in kw or query_normalized in kw_normalized:
-                score += 20
-                break
+    @staticmethod
+    def _score_tokens(tool: Dict, tokens: list, full_q: str) -> int:
+        name = tool.get('name', '').lower()
+        name_norm = name.replace('-', '').replace('_', '')
+        desc = (tool.get('description') or '').lower()
+        kws = [str(kw).lower() for kw in tool.get('keywords', [])]
+        score = 0
+
+        q_norm = full_q.replace('-', '').replace('_', '').replace(' ', '')
+        if full_q == name or q_norm == name_norm:
+            return 1000
+        if full_q and (full_q in name or q_norm in name_norm):
+            score += 80
+
+        for tok in tokens:
+            tok_norm = tok.replace('_', '')
+            best = 0
+            if tok == name or (len(tok_norm) >= 2 and tok_norm in name_norm):
+                best = 50 if len(tok) >= 2 else 15
+            for kw in kws:
+                if tok in kw or (len(tok_norm) >= 2 and tok_norm in kw):
+                    best = max(best, 30)
+            if tok in desc:
+                best = max(best, 18)
+            score += best
         return score
+
+    def _score_tool_match(self, tool: Dict, query_lower: str, query_normalized: str) -> int:
+        """兼容旧调用入口的打分函数"""
+        return self._score_tokens(tool, self._expand_query_tokens(query_lower), query_lower)
 
     def register_tool(self, name: str, handler: callable, description: str = "",
                       protocol: str = "custom", mcp_definition: Dict = None, **kwargs) -> None:

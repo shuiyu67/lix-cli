@@ -86,41 +86,42 @@ class LiuginManager:
         print(f"{Fore.GREEN}总共加载了 {len(self.tools)} 个工具插件{Style.RESET_ALL}")
 
     def search_tools(self, query, limit=5):
-        """
-        搜索工具，支持关键词匹配
-        """
-        if not self.tools:
+        """搜索工具：支持多词拆分与中文子词匹配"""
+        import re
+        if not self.tools or not query or not query.strip():
             return []
-
-        query_lower = query.lower()
+        ql = query.lower().strip()
+        raw = re.findall(r'[a-z0-9]+|[\u4e00-\u9fff]+', ql)
+        tokens = list(raw)
+        for t in raw:
+            if len(t) >= 3 and all('\u4e00' <= ch <= '\u9fff' for ch in t):
+                for i in range(len(t) - 1):
+                    if t[i:i + 2] not in tokens:
+                        tokens.append(t[i:i + 2])
         matches = []
-
         for tool in self.tools:
-            score = 0
-            tool_name = tool.get('name', '').lower()
-            tool_desc = tool.get('description', '').lower()
-            tool_keywords = [kw.lower() for kw in tool.get('keywords', [])]
-
-            if query_lower == tool_name:
-                score += 100
-            if query_lower in tool_name:
-                score += 50
-            if query_lower in tool_desc:
-                score += 30
-            for keyword in tool_keywords:
-                if query_lower in keyword:
-                    score += 20
-                    break
-
+            name = tool.get('name', '').lower()
+            desc = (tool.get('description') or '').lower()
+            kws = [str(k).lower() for k in tool.get('keywords', [])]
+            score = 100 if ql == name else (50 if ql in name else 0)
+            for tok in tokens:
+                if tok in name:
+                    score += 40
+                for kw in kws:
+                    if tok in kw:
+                        score += 25
+                        break
+                if tok in desc:
+                    score += 15
             if score > 0:
                 matches.append({
                     'score': score,
                     'name': tool.get('name', ''),
                     'description': tool.get('description', ''),
                     'usage': tool.get('usage', ''),
-                    'keywords': tool.get('keywords', [])
+                    'keywords': tool.get('keywords', []),
+                    'input_schema': (tool.get('input_schema') or {}),
                 })
-
         matches.sort(key=lambda x: x['score'], reverse=True)
         return matches[:limit]
 

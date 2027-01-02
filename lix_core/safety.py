@@ -41,6 +41,14 @@ TIER_EXEC = "exec"
 # write_ops: 明确写操作，优先于 read_ops 判定
 # guards  : op 命中只读词但参数里出现这些片段时，升级为写
 TOOL_POLICY = {
+    # 极简模式两工具（dsh minimal 对齐）
+    "bash": {"default": TIER_EXEC},
+    "pwsh": {"default": TIER_EXEC},
+    "str_replace_editor": {
+        "default": TIER_WRITE,
+        "read_ops": ["view"],
+        "write_ops": ["create", "str_replace", "insert", "undo_edit"],
+    },
     # ── 纯只读工具（任何操作都不改状态）──
     "tool_search": {"default": TIER_READ},
     "ai_search": {"default": TIER_READ, "read_ops": ["search", "url", "web"]},
@@ -176,6 +184,7 @@ TOOL_POLICY = {
     "lix_link": {
         "default": TIER_EXEC,
         "read_ops": ["status", "result", "events", "peers", "list_tasks"],
+        "write_ops": ["send", "cancel", "start_node", "stop_node"],
     },
 }
 
@@ -215,6 +224,9 @@ _DANGER_RULES = [
 # 未登记的未知工具默认拦截（保守）。
 PLAN_WRITE_RULES = {
     # 整类拦截
+    "bash": "*",
+    "pwsh": "*",
+    "str_replace_editor": ["create", "str_replace", "insert", "undo_edit"],
     "cmd_executor": "*",
     "browser_auto": "*",
     "network_tools": "*",
@@ -232,7 +244,7 @@ PLAN_WRITE_RULES = {
     "auto_engineer": ["run", "test", "build", "fix", "format", "apply", "generate",
                       "scaffold", "create", "refactor", "exec"],
     "memory": ["write", "save", "add", "set", "delete", "edit", "update", "forget"],
-    "lix_link": ["send", "cancel"],
+    "lix_link": ["send", "cancel", "start_node", "stop_node"],
     # 整类放行（只读探索必需）
     "tool_search": [],
     "ai_search": [],

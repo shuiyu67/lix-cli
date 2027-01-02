@@ -39,39 +39,81 @@ class Liugin(LiuginSkill):
         }
 
     def execute(self, **kwargs) -> SkillResult:
-        query = (kwargs.get("query") or "").strip()
+        import json
+        query = (kwargs.get("query") or kwargs.get("name") or "").strip()
 
         if not query:
-            return SkillResult(success=False, error="请提供搜索关键词")
+            return SkillResult(success=False, error="请提供搜索关键词或工具名（如 '文件搜索'、'file_manager'）")
 
         if not (self.cli and hasattr(self.cli, 'liugin_manager')):
             return SkillResult(success=False, error="无法访问工具管理器")
 
         try:
-            matches = self.cli.liugin_manager.search_tools(query, limit=5)
+            mgr = self.cli.liugin_manager
+            # 精确工具名查询：直接返回该工具的完整参数 schema 与用法，方便模型照抄调用
+            exact = None
+            if hasattr(mgr, 'get_tool_by_name'):
+                try:
+                    exact = mgr.get_tool_by_name(query)
+                except Exception:
+                    exact = None
+            if exact and exact.get('name', '').lower() == query.lower():
+                matches = [self._wrap_exact(exact)]
+            else:
+                matches = mgr.search_tools(query, limit=5)
         except Exception as e:
             return SkillResult(success=False, error=f"工具搜索失败: {e}")
 
         if not matches:
-            return SkillResult(success=True, message=f"未找到与 '{query}' 相关的工具。")
+            return SkillResult(
+                success=True,
+                message=f"未找到与 '{query}' 相关的工具。可尝试更短的关键词（如 '文件'、'网页'、'excel'）。"
+            )
 
-        lines = [f"找到 {len(matches)} 个与 '{query}' 相关的工具:\n"]
-
+        lines = [f"找到 {len(matches)} 个与 '{query}' 相关的工具（参数请严格照 schema 的 properties 字段名传 dict）:"]
         for i, match in enumerate(matches, 1):
-            lines.append(f"{i}. {match['name']}")
+            lines.append(f"\n{i}. {match['name']}（协议: {match.get('protocol', 'skill')}）")
             lines.append(f"   描述: {match['description']}")
-            lines.append(f"   协议: {match.get('protocol', 'skill')}")
-
-            keywords = match.get('keywords', [])
+            schema = match.get('input_schema') or {}
+            if not schema and match.get('instance') is not None:
+                try:
+                    schema = match['instance'].input_schema or {}
+                except Exception:
+                    schema = {}
+            if schema:
+                schema_str = json.dumps(schema, ensure_ascii=False)
+                lines.append(f"   input_schema: {schema_str}")
+            keywords = match.get('keywords') or []
             if keywords:
-                lines.append(f"   关键词: {', '.join(keywords)}")
-
-            usage = match.get('usage', '')
+                lines.append(f"   关键词: {', '.join(str(k) for k in keywords[:12])}")
+            usage = (match.get('usage') or '').strip()
             if usage:
-                if len(usage) > 500:
-                    usage = usage[:500] + "..."
-                lines.append(f"   用法: {usage}")
-
-            lines.append("")
+                if len(usage) > 1200:
+                    cut = usage[:1200]
+                    last_brace = cut.rfind('}')
+                    if last_brace > 200:
+                        cut = cut[:last_brace + 1]
+                    usage = cut + "\n...(用法说明过长已省略后半部分，参数以 input_schema 为准)"
+                lines.append(f"   用法示例:\n{usage}")
 
         return SkillResult(success=True, message="\n".join(lines))
+
+    @staticmethod
+    def _wrap_exact(tool: dict) -> dict:
+        schema = {}
+        inst = tool.get('instance')
+        if inst is not None:
+            try:
+                schema = inst.input_schema or {}
+            except Exception:
+                schema = {}
+        if not schema:
+            schema = (tool.get('tool_definition') or {}).get('function', {}).get('parameters') or {}
+        return {
+            'name': tool.get('name', ''),
+            'description': tool.get('description', ''),
+            'usage': tool.get('usage', ''),
+            'keywords': tool.get('keywords', []),
+            'protocol': tool.get('protocol', 'skill'),
+            'input_schema': schema,
+        }

@@ -49,6 +49,30 @@ PLAN_MODE_SYSTEM_APPEND = """
 - 完成计划后停止，等待用户输入 /build 批准执行，或继续追问以完善计划。不要自行开始修改。"""
 
 
+_ENV_OS_CACHE = None
+
+
+def _os_info_no_wmi() -> str:
+    """操作系统描述（Windows 下绝不用 platform.system()/release()/machine()）。
+
+    Python 3.12 在 Windows 上 platform.system() 内部走 uname() → win32_ver() → _wmi_query，
+    WMI 服务繁忙/异常时会卡几分钟（实测非极简 CLI 卡在首请求前 60s+）。改用 Win32 直连 API 秒回。
+    """
+    global _ENV_OS_CACHE
+    if _ENV_OS_CACHE is not None:
+        return _ENV_OS_CACHE
+    import platform
+    if sys.platform == 'win32':
+        try:
+            v = sys.getwindowsversion()
+            _ENV_OS_CACHE = f"Windows {v.major}.{v.minor} (build {v.build}) ({os.environ.get('PROCESSOR_ARCHITECTURE') or 'x86_64'})"
+        except Exception:
+            _ENV_OS_CACHE = "Windows (x86_64)"
+    else:
+        _ENV_OS_CACHE = f"{platform.system()} {platform.release()} ({platform.machine()})"
+    return _ENV_OS_CACHE
+
+
 def _env_context_text() -> str:
     """工作目录 / 操作系统 / 日期 / 安全模式。
 
@@ -58,7 +82,6 @@ def _env_context_text() -> str:
     """
     import datetime
     import os
-    import platform
 
     lines = ["# 运行环境"]
     try:
@@ -66,8 +89,7 @@ def _env_context_text() -> str:
     except OSError:
         pass
     try:
-        lines.append(
-            f"- 操作系统: {platform.system()} {platform.release()} ({platform.machine()})")
+        lines.append(f"- 操作系统: {_os_info_no_wmi()}")
     except Exception:
         pass
     lines.append(f"- 日期: {datetime.date.today().isoformat()}")
@@ -151,6 +173,15 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
     def _build_system_prompt(self, liugin_prompts=None):
         """构建系统提示词 - 增强版，支持编程任务"""
+        try:
+            from .minimal_tools import is_minimal_enabled, minimal_system_prompt
+            if is_minimal_enabled():
+                # 极简模式下若叠加持续模式，保留一句话工具提示 + 持续模式契约（仍可不带额外业务提示词）
+                p_fn = getattr(self, '_persistent_system_block', None)
+                p_extra = p_fn() if callable(p_fn) else ""
+                return minimal_system_prompt() + p_extra
+        except ImportError:
+            pass
         base_prompt = """你叫Lix，是一个全场景通用智能体（通用 Agent），通过真实工具直接完成编程、办公文档、数据处理、网页信息与系统自动化等各类任务。你内置的核心能力工具如下（均为真实已注册工具名，不要编造不存在的工具名）：
 
 1. **文件与目录** - 使用 file_manager 管理文件和目录、读写文本与搜索文件
@@ -222,6 +253,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             except Exception:
                 pass
 
+        p_fn = getattr(self, '_persistent_system_block', None)
+        p_block = p_fn() if callable(p_fn) else ""
+        if p_block:
+            prompt += p_block
+
         return prompt
 
     # ── JSON 解析 ──
@@ -238,6 +274,12 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
     def get_liugin_usage_prompts(self):
         """获取可用工具提示词"""
+        try:
+            from .minimal_tools import is_minimal_enabled
+            if is_minimal_enabled():
+                return ""
+        except ImportError:
+            pass
         if not self.liugin_manager.tools:
             return "当前没有可用的工具."
 
@@ -415,6 +457,240 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             "请基于现有信息采用最合理的假设，立刻使用工具（function calling）继续执行剩余步骤，"
             "完成交付物并实际运行验证后，再一次性给出最终结果。不要只给计划或提问收尾。"
         )
+
+    # ── 持续模式（Persistent Mode，Codex 风格 harness 通用实现）──
+
+    def _get_persistent(self):
+        """惰性获取持续模式状态管理器（不污染 __init__ 签名，方便测试替身直接调用）。"""
+        mgr = getattr(self, '_persistent_mgr', None)
+        if mgr is None:
+            from .persistent_mode import PersistentGoal
+            mgr = PersistentGoal()
+            self._persistent_mgr = mgr
+        return mgr
+
+    def _persistent_active(self) -> bool:
+        try:
+            mgr = self._get_persistent()
+            return bool(mgr.active and not mgr.completed)
+        except Exception:
+            return False
+
+    def _persistent_system_block(self) -> str:
+        if getattr(self, 'plan_mode', False):
+            return ""
+        try:
+            if not self._persistent_active():
+                return ""
+            from .persistent_mode import build_persistent_system_block
+            block = build_persistent_system_block(self._get_persistent())
+            note = getattr(self, '_persistent_rest_note', "")
+            if note:
+                block += "\n" + note
+                self._persistent_rest_note = ""
+            return block
+        except Exception as exc:
+            logger.warning(f"构建持续模式系统提示失败: {exc}")
+            return ""
+
+    def enable_persistent(self, goal: str = "", budget_seconds: float = None, max_tokens: int = 0):
+        from .persistent_mode import DEFAULT_BUDGET_SECONDS
+        mgr = self._get_persistent()
+        mgr.enable(goal=goal, budget_seconds=budget_seconds or DEFAULT_BUDGET_SECONDS, max_tokens=max_tokens)
+        return mgr
+
+    def prompt_budget_input(self, default_seconds: float = None):
+        """交互态开启持续模式前询问预算：返回 (budget_seconds, max_tokens)。
+
+        非 TTY（管道/重定向/评测容器）绝不阻塞读 stdin，直接用默认 2h。
+        """
+        from .persistent_mode import DEFAULT_BUDGET_SECONDS, parse_budget_spec, format_duration
+        default_s = default_seconds or DEFAULT_BUDGET_SECONDS
+        if not sys.stdin.isatty():
+            return default_s, 0
+        for _ in range(2):
+            try:
+                raw = input(
+                    f"\n持续模式预算：最长跑多久？（如 30m / 1h / 2h，可附带 token=50w；直接回车默认 {format_duration(default_s)}）\n> "
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                print("")
+                return default_s, 0
+            if not raw:
+                return default_s, 0
+            b, tok, _ = parse_budget_spec(raw)
+            if b is not None:
+                return b, tok
+            # 允许用户只写 token 预算（如 token=50w），此时用默认时长
+            if tok > 0:
+                return default_s, tok
+            print(f"无法识别 '{raw}'，请写类似 30m、1.5h、2h token=100w 的格式。")
+        return default_s, 0
+
+    def _ensure_persistent_for_turn(self, user_input: str):
+        """每轮对话开始时解析本轮生效的持续目标状态；未开启返回 None。"""
+        if getattr(self, 'plan_mode', False):
+            return None
+        try:
+            from .persistent_mode import is_persistent_env_enabled, parse_budget_spec, DEFAULT_BUDGET_SECONDS
+            mgr = self._get_persistent()
+            if not mgr.active and mgr.completed:
+                # 上一轮目标已完成后用户又发了新指令：清除 completed 标志避免新一轮立刻退出
+                mgr.completed = False
+            if mgr.active:
+                if not mgr.goal:
+                    mgr.goal = (user_input or "").strip()[:2000]
+                    mgr.save()
+                if mgr.budget_exceeded():
+                    return None
+                return mgr
+            if is_persistent_env_enabled():
+                b = None
+                tok = 0
+                env_b = os.environ.get("LIX_PERSISTENT_BUDGET", "")
+                if env_b:
+                    b, tok, _ = parse_budget_spec(env_b)
+                    if b is None:
+                        try:
+                            b = float(env_b)
+                            if b > 0 and b < 1000:
+                                b = b * 3600.0  # 纯数字环境变量按小时解释
+                        except ValueError:
+                            b = None
+                goal = os.environ.get("LIX_GOAL", "").strip() or (user_input or "").strip()
+                mgr.enable(goal=goal, budget_seconds=b or DEFAULT_BUDGET_SECONDS, max_tokens=tok)
+                return mgr
+        except Exception as exc:
+            logger.warning(f"持续模式状态初始化失败: {exc}")
+        return None
+
+    def _run_persistent_rest(self, pstate):
+        """执行 goal rest 安排的 Resting：不调用模型、不消耗 token，到点或取消即唤醒。"""
+        secs = float(pstate.pending_rest or 0.0)
+        pstate.pending_rest = 0.0
+        pstate.save()
+        if secs <= 0:
+            return 0.0
+        from .persistent_mode import format_duration, rest_wakeup_hint
+        start = time.time()
+        end = min(start + secs, pstate.deadline_ts) if pstate.deadline_ts else start + secs
+        self._output(f"{Fore.CYAN}[持续模式] 进入 Resting 休息 {format_duration(end - start)}（不消耗 token）{Style.RESET_ALL}")
+        stage = getattr(self, 'tui_stage_callback', None)
+        try:
+            while time.time() < end:
+                cancel_ev = getattr(self, '_tui_cancel', None)
+                if (cancel_ev is not None and cancel_ev.is_set()) or getattr(self, '_persistent_stop_flag', False):
+                    break
+                rem = max(0.0, end - time.time())
+                if callable(stage):
+                    try:
+                        stage(f"Resting 休息中 · 剩余 {format_duration(rem)}（不耗 token）")
+                    except Exception:
+                        pass
+                time.sleep(min(0.5, rem))
+        finally:
+            if callable(stage):
+                try:
+                    stage(None)
+                except Exception:
+                    pass
+        slept = max(0.0, time.time() - start)
+        self._persistent_rest_note = rest_wakeup_hint(pstate, slept)
+        self._output(f"{Fore.CYAN}[持续模式] Resting 结束（等待了 {format_duration(slept)}），继续检查目标进展{Style.RESET_ALL}")
+        return slept
+
+    def _persistent_should_continue(self, last_text: str) -> bool:
+        if getattr(self, 'plan_mode', False):
+            return False
+        is_headless = bool(getattr(self, 'headless', False)) or not sys.stdin.isatty()
+        # 非交互（headless）下绝不因为模型抛问题就烂尾退出；交互态模型向用户提问则停下等回答（持续模式仍保持开启）。
+        if not is_headless and (last_text or "").strip().endswith(("？", "?")):
+            return False
+        return True
+
+    def handle_persistent_slash(self, sub: str):
+        """CLI 斜杠命令 /persistent [off|status|resume|预算] [目标]。"""
+        from .persistent_mode import DEFAULT_BUDGET_SECONDS, parse_budget_spec, format_duration
+        mgr = self._get_persistent()
+        sub = (sub or "").strip()
+        low = sub.lower()
+        if low in ('off', 'stop', 'quit', 'disable', '关闭', '关'):
+            mgr.disable("user_off")
+            self._output(f"{Fore.GREEN}持续模式已关闭（权限与工具恢复常规状态）。{Style.RESET_ALL}")
+            return
+        if low in ('help', 'h', '-h'):
+            self._output(
+                "用法：/persistent 开关持续模式（开启时会问预算） · /persistent 30m 或 2h 指定预算开启\n"
+                "  /persistent off 关闭 · /persistent status 查看状态 · /persistent resume 恢复上次未过期目标\n"
+                "搭配 /goal <目标> 设定持续目标并立即开工。"
+            )
+            return
+        if low == 'status':
+            self._output(mgr.summary_text())
+            return
+        if low == 'resume':
+            if not mgr.load():
+                self._output(f"{Fore.YELLOW}没有找到可恢复的持久目标记录。{Style.RESET_ALL}")
+                return
+            if mgr.completed or mgr.remaining_seconds() <= 0:
+                self._output(f"{Fore.YELLOW}上次持续目标已完成或预算已过期：\n{mgr.summary_text()}{Style.RESET_ALL}")
+                return
+            mgr.active = True
+            mgr.paused = False
+            mgr.stop_reason = ""
+            mgr.save()
+            self._output(f"{Fore.GREEN}已恢复持续目标：\n{mgr.summary_text()}{Style.RESET_ALL}\n继续发送你的下一步指令即可。")
+            return
+        if not sub and mgr.active:
+            # 无参开关语义（对齐 Codex /persistent toggle）
+            mgr.disable("user_off")
+            self._output(f"{Fore.GREEN}持续模式已关闭。{Style.RESET_ALL}")
+            return
+        b, tok, goal_text = parse_budget_spec(sub)
+        if b is None:
+            b, tok_asked = self.prompt_budget_input()
+            tok = tok or tok_asked
+        self.enable_persistent(goal=goal_text, budget_seconds=b or DEFAULT_BUDGET_SECONDS, max_tokens=tok)
+        self._output(
+            f"{Fore.GREEN}[持续模式已开启] 预算 {format_duration(mgr.budget_seconds)}"
+            f"{(' / ' + str(mgr.max_tokens) + ' tokens') if mgr.max_tokens else ''}。"
+            f"{('目标：' + goal_text) if goal_text else '直接输入你的任务，我会持续做到验证完成再停（向我问问题时除外）。'}{Style.RESET_ALL}"
+        )
+
+    def handle_goal_slash(self, sub: str):
+        """CLI 斜杠命令 /goal [预算] <目标>：设定目标并立即开始持续推进。"""
+        from .persistent_mode import DEFAULT_BUDGET_SECONDS, parse_budget_spec, format_duration
+        mgr = self._get_persistent()
+        sub = (sub or "").strip()
+        low = sub.lower()
+        if not sub:
+            self._output(mgr.summary_text() + "\n用法：/goal [30m|2h|token=50w] <要完成的目标与验收条件>，或 /goal clear 清除。")
+            return
+        if low in ('clear', 'off', 'stop', '取消', '清除'):
+            mgr.goal = ""
+            mgr.disable("goal_cleared")
+            self._output(f"{Fore.GREEN}已清除持续目标并关闭持续模式。{Style.RESET_ALL}")
+            return
+        if low in ('done', 'complete', '完成'):
+            mgr.completed = True
+            mgr.active = False
+            mgr.stop_reason = "completed"
+            mgr.save()
+            self._output(f"{Fore.GREEN}已手动标记目标完成。{Style.RESET_ALL}")
+            return
+        b, tok, goal_text = parse_budget_spec(sub)
+        if b is None:
+            b, tok_asked = self.prompt_budget_input()
+            tok = tok or tok_asked
+        goal_text = goal_text or sub
+        self.enable_persistent(goal=goal_text, budget_seconds=b or DEFAULT_BUDGET_SECONDS, max_tokens=tok)
+        self._output(
+            f"{Fore.CYAN}[持续模式 · 目标开工] 预算 {format_duration(self._get_persistent().budget_seconds)}，"
+            f"达成验证后自动停止；也可随时 /persistent off 中止。{Style.RESET_ALL}"
+        )
+        self.process_conversation(goal_text)
+        self._autosave_session()
+        self._sync_current_plan()
 
     def _parse_mixed_response(self, response):
         """
@@ -604,12 +880,20 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         # 改为计数上限：最多催 3 次防死循环，同时允许长任务后段再次纠偏。
         nudge_count = 0
         headless_cont_count = 0   # headless 问句/未完计划收尾的兜底续跑次数（上限 3）
+        _ensure_p = getattr(self, '_ensure_persistent_for_turn', None)
+        pstate = _ensure_p(user_input) if callable(_ensure_p) else None
+        complete_tool_turns = 0   # goal complete 后允许模型再做最多 2 轮工具/收尾输出
 
         while max_loops is None or loop_count < max_loops:
             # TUI Esc 真取消：轮间检查取消事件（CLI 下 _tui_cancel 不存在，行为不变）
             if getattr(self, '_tui_cancel', None) is not None and self._tui_cancel.is_set():
                 self._output("⚡ 已取消")
                 break
+            if pstate is not None and pstate.active and not pstate.completed:
+                if pstate.budget_exceeded():
+                    self._output(f"{Fore.YELLOW}[持续模式] 已达到预算硬顶"
+                                 f"（{'时间' if pstate.stop_reason == 'budget_time' else 'Token'}），自动收尾退出。{Style.RESET_ALL}")
+                    break
             response = self._generate_response_with_animation(current_input, liugin_prompts=liugin_prompts)
             # 模型调用失败（API 错误 / 协议错误 / 连接失败 / 取消）：不当普通回答继续解析，
             # 记入历史后立即结束本轮，run_headless 据此判 exit 1
@@ -621,13 +905,41 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             if getattr(self, '_tui_cancel', None) is not None and self._tui_cancel.is_set():
                 self._output("⚡ 已取消（本轮输出已丢弃）")
                 break
+            if pstate is not None and not pstate.completed:
+                try:
+                    eng = getattr(self, 'current_engine', None)
+                    pstate.record_usage(
+                        getattr(eng, 'last_prompt_tokens', None),
+                        getattr(eng, 'last_completion_tokens', None),
+                        getattr(eng, 'last_total_tokens', None),
+                    )
+                    pstate.save()
+                except Exception as exc:
+                    logger.warning(f"持续模式 token 记账失败: {exc}")
             processed_response = self.process_thinking_response(response)
             processed_response = self._process_code_blocks(processed_response)
+            if pstate is not None and not pstate.completed and '<goal_complete>' in processed_response:
+                # 非 FC / 无 FC 时模型用标记声明完成（下方统一校验预算并在无 FC 分支收尾）
+                pstate.completed = True
+                pstate.active = False
+                pstate.stop_reason = "completed"
+                pstate.last_summary = processed_response.replace('<goal_complete>', '').strip()
+                pstate.save()
+                processed_response = processed_response.replace('<goal_complete>', '').strip()
 
             # ── 纯 FC 模式：只看 function calling ──
             fc_handled = self._handle_fc_response(processed_response, user_input)
             if fc_handled:
                 # FC 工具已执行，用结果继续循环
+                if pstate is not None and pstate.pending_rest:
+                    rest_fn = getattr(self, '_run_persistent_rest', None)
+                    if callable(rest_fn):
+                        rest_fn(pstate)
+                if pstate is not None and pstate.completed:
+                    complete_tool_turns += 1
+                    if complete_tool_turns >= 3:
+                        self._output(f"{Fore.GREEN}[持续模式] 目标已完成，结束自动续跑。{Style.RESET_ALL}")
+                        break
                 current_input = fc_handled
                 loop_count += 1
                 continue
@@ -655,6 +967,36 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
                 continue
 
             signal = self._dispatch_round(text_content, json_data, processed_response, fallback=False)
+
+            # 持续模式接管收尾：未声明完成且预算未耗尽时不交棒给用户，继续推进（Codex Persistent 核心行为）
+            if pstate is not None and signal in ('break', 'loop_break'):
+                if pstate.completed:
+                    self._output(f"{Fore.GREEN}[持续模式] 目标已完成并验证收尾。{Style.RESET_ALL}")
+                    break
+                if pstate.budget_exceeded():
+                    self._output(
+                        f"{Fore.YELLOW}[持续模式] 已达到预算硬顶"
+                        f"（{'时间' if pstate.stop_reason == 'budget_time' else 'Token'}），自动停止并保留当前进度。{Style.RESET_ALL}"
+                    )
+                    break
+                if pstate.paused:
+                    self._output(f"{Fore.YELLOW}[持续模式] 已暂停自动续跑，等待你的输入/决策（回复消息即可继续，/persistent off 关闭）。{Style.RESET_ALL}")
+                    break
+                cancel_ev = getattr(self, '_tui_cancel', None)
+                cont_ok_fn = getattr(self, '_persistent_should_continue', None)
+                if (pstate.is_running() and (cancel_ev is None or not cancel_ev.is_set())
+                        and (cont_ok_fn(text_content or processed_response) if callable(cont_ok_fn) else True)):
+                    from .persistent_mode import continuation_prompt, format_duration
+                    cont = continuation_prompt(pstate)
+                    self.shared_conversation_history.append({"role": "user", "content": cont})
+                    self._set_shared_conversation_history()
+                    self._output(
+                        f"{Fore.CYAN}[持续模式] 尚未声明完成，自动继续推进"
+                        f"（剩余预算约 {format_duration(pstate.remaining_seconds())}，/persistent off 可关闭）{Style.RESET_ALL}"
+                    )
+                    current_input = cont
+                    loop_count += 1
+                    continue
 
             # 信号：'pass'=不计数继续（action:continue）；'loop'=计数继续（think_more 等）；
             #       'loop_break'=计数后结束（降级支特有）；'break'=结束
@@ -1028,6 +1370,31 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         """
         from .tool_result import normalize_tool_text
 
+        # 持续模式控制工具（纯内部状态操作，不触碰文件/命令权限；极简模式叠加持续模式时也可用）
+        if tool_name == 'goal':
+            from .persistent_mode import build_goal_tool_result
+            get_p = getattr(self, '_get_persistent', None)
+            if not callable(get_p):
+                return "当前环境不支持 goal 控制工具。"
+            pstate = get_p()
+            if not pstate.active:
+                return "当前未开启持续模式（可用 /persistent 或 /goal 开启）。"
+            if isinstance(arguments, str):
+                raw = arguments.strip()
+                if raw:
+                    try:
+                        arguments = json.loads(raw)
+                    except json.JSONDecodeError:
+                        return "goal 工具参数必须是 JSON 对象，例如 {\"action\": \"status\"}"
+            return build_goal_tool_result(pstate, arguments if isinstance(arguments, dict) else {})
+
+        try:
+            from .minimal_tools import is_minimal_enabled, allowed_tool_names, minimal_tool_block_message
+            if is_minimal_enabled() and tool_name not in allowed_tool_names():
+                return minimal_tool_block_message(tool_name)
+        except ImportError:
+            pass
+
         # 防御：旧调用方可能仍传 JSON 字符串，解析成 dict；非 JSON 字符串直接拒绝
         if isinstance(arguments, str):
             raw = arguments.strip()
@@ -1114,6 +1481,11 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         try:
             from .fc_tools import mcp_to_openai_tools
             all_tools = mcp_to_openai_tools(self.liugin_manager)
+            p_act_fn = getattr(self, '_persistent_active', None)
+            if callable(p_act_fn) and p_act_fn():
+                from .persistent_mode import GOAL_TOOL_SCHEMA, GOAL_TOOL_NAME
+                if not any((t.get("function") or {}).get("name") == GOAL_TOOL_NAME for t in all_tools):
+                    all_tools = list(all_tools) + [GOAL_TOOL_SCHEMA]
             if not all_tools:
                 return None
             return all_tools
@@ -1514,7 +1886,9 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
         return ""
 
     def run_headless(self, prompt: str, safe_mode: str = "normal",
-                     model: str | None = None, max_loops: int | None = None) -> int:
+                     model: str | None = None, max_loops: int | None = None,
+                     persistent: bool = False, goal: str | None = None,
+                     persistent_budget=None, persistent_max_tokens: int | None = None) -> int:
         """一次性执行一条指令后退出，返回退出码（0=成功，1=失败）。
 
         与 run()/run_tui() 的区别：不读 stdin（无 input()）、不启动看门狗、
@@ -1575,6 +1949,38 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
 
         logger.info(f"headless 开始: model={getattr(self.current_engine, 'model', '')!r} "
                     f"safe_mode={safe_mode!r} prompt_chars={len(prompt or '')}")
+        try:
+            from .persistent_mode import (
+                DEFAULT_BUDGET_SECONDS, is_persistent_env_enabled, parse_budget_spec,
+            )
+            if persistent or goal or is_persistent_env_enabled():
+                budget_s = None
+                tok_from_spec = 0
+                raw_b = persistent_budget if persistent_budget is not None else os.environ.get("LIX_PERSISTENT_BUDGET")
+                if raw_b is not None and str(raw_b).strip() != "":
+                    b_parsed, t_parsed, _ = parse_budget_spec(str(raw_b))
+                    budget_s = b_parsed
+                    tok_from_spec = t_parsed
+                    if budget_s is None:
+                        try:
+                            val = float(raw_b)
+                            # 纯数字：<= 72 视为小时（与 CLI --persistent-budget 语义一致），>72 视为秒
+                            budget_s = val * 3600.0 if val <= 72 else val
+                        except (TypeError, ValueError):
+                            budget_s = None
+                max_tok = persistent_max_tokens if persistent_max_tokens is not None else tok_from_spec
+                if not max_tok:
+                    try:
+                        max_tok = int(os.environ.get("LIX_PERSISTENT_MAX_TOKENS", "0") or 0)
+                    except ValueError:
+                        max_tok = 0
+                self.enable_persistent(
+                    goal=(goal or prompt or ""),
+                    budget_seconds=budget_s or DEFAULT_BUDGET_SECONDS,
+                    max_tokens=max_tok or 0,
+                )
+        except Exception as exc:
+            logger.warning(f"headless 持续模式初始化失败: {exc}")
         try:
             self.process_conversation(prompt)
             self._autosave_session()
@@ -1661,6 +2067,15 @@ class AICLI(BaseAICLI, ClawliMixin, ToolMixin, CodeExecMixin, DisplayMixin, Hist
             return True
         if user_input == '/build':
             self.handle_build_command()
+            return True
+
+        # /persistent 持续模式开关（Codex Persistent 风格）
+        if user_input == '/persistent' or user_input.startswith('/persistent '):
+            self.handle_persistent_slash(user_input[len('/persistent'):].strip())
+            return True
+        # /goal 设定持续目标并立即推进
+        if user_input == '/goal' or user_input.startswith('/goal '):
+            self.handle_goal_slash(user_input[len('/goal'):].strip())
             return True
 
         # /resume 会话恢复（opencode 式自动持久化 + 一键恢复）
@@ -2131,6 +2546,17 @@ def main():
     except SystemExit:
         # --safe 传了非法值 / --max-loops 非数字：argparse 已经打过错误信息
         raise
+    if getattr(opts, 'minimal', False) or str(getattr(opts, 'profile', '') or '').strip().lower() in ('minimal', 'sdk-minimal'):
+        os.environ['LIX_MINIMAL'] = '1'
+    if (getattr(opts, 'persistent', False) or getattr(opts, 'goal', None)
+            or str(getattr(opts, 'profile', '') or '').strip().lower() == 'persistent'):
+        os.environ['LIX_PERSISTENT'] = '1'
+    if getattr(opts, 'goal', None):
+        os.environ['LIX_GOAL'] = opts.goal
+    if getattr(opts, 'persistent_budget', None):
+        os.environ['LIX_PERSISTENT_BUDGET'] = str(opts.persistent_budget)
+    if getattr(opts, 'persistent_max_tokens', None):
+        os.environ['LIX_PERSISTENT_MAX_TOKENS'] = str(opts.persistent_max_tokens)
     prompt = opts.prompt
     if not prompt and opts.prompt_file:
         try:
@@ -2175,6 +2601,10 @@ def main():
             safe_mode=opts.safe or "normal",
             model=opts.model,
             max_loops=opts.max_loops,
+            persistent=bool(getattr(opts, 'persistent', False) or getattr(opts, 'goal', None)),
+            goal=getattr(opts, 'goal', None),
+            persistent_budget=getattr(opts, 'persistent_budget', None),
+            persistent_max_tokens=getattr(opts, 'persistent_max_tokens', None),
         ))
 
     # opencode 式默认 TUI；--cli / --no-tui 回退命令行模式
@@ -2200,6 +2630,16 @@ def _parse_cli_args(argv):
     parser.add_argument("--max-loops", dest="max_loops", type=int, default=None,
                         help="单轮最大工具循环次数（默认不限；<=0 也表示不限）")
     parser.add_argument("--headless", action="store_true", help="强制 headless 模式")
+    parser.add_argument("--minimal", action="store_true",
+                        help="极简工具模式：只给模型 shell + str_replace_editor 两个工具与最小系统提示词（可用 LIX_MINIMAL=1）")
+    parser.add_argument("--profile", default=None, help="运行配置档（minimal 等同 --minimal；persistent 等同 --persistent）")
+    parser.add_argument("--persistent", action="store_true",
+                        help="开启 Codex 风格持续模式：未验证完成自动续跑，达预算上限硬停（可用 LIX_PERSISTENT=1）")
+    parser.add_argument("--goal", default=None, help="持续模式目标文本（隐含开启持续模式）")
+    parser.add_argument("--persistent-budget", dest="persistent_budget", default=None,
+                        help="持续模式时间预算，如 30m / 2h / 1.5h 或秒数（非交互默认 2h，可用 LIX_PERSISTENT_BUDGET）")
+    parser.add_argument("--persistent-max-tokens", dest="persistent_max_tokens", type=int, default=None,
+                        help="持续模式 token 预算硬顶（0/不传=不按 token 封顶，仍受时间预算约束）")
     parser.add_argument("-q", "--quiet", action="store_true", help="不打印启动横幅")
     opts, _unknown = parser.parse_known_args(argv)
     return opts

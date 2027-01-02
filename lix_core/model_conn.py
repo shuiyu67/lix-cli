@@ -202,8 +202,10 @@ class ModelConnection:
         except Exception:
             self.max_history = 10
 
-        # 最近一次请求的 token 用量（供 token 感知压缩使用）
+        # 最近一次请求的 token 用量（供 token 感知压缩与持续模式预算护栏使用）
         self.last_prompt_tokens = None
+        self.last_completion_tokens = None
+        self.last_total_tokens = None
 
         # 最近一次响应的 finish_reason。
         # "length" 表示撞上 max_tokens 上限被截断 —— 展示层据此提示用户，
@@ -485,6 +487,20 @@ class ModelConnection:
                         self.last_prompt_tokens = int(usage["prompt_tokens"])
                     except (TypeError, ValueError):
                         self.last_prompt_tokens = None
+                if isinstance(usage, dict):
+                    try:
+                        ct = usage.get("completion_tokens")
+                        tt = usage.get("total_tokens")
+                        self.last_completion_tokens = int(ct) if ct is not None else None
+                        self.last_total_tokens = (
+                            int(tt) if tt is not None else
+                            (self.last_prompt_tokens + self.last_completion_tokens
+                             if self.last_prompt_tokens is not None and self.last_completion_tokens is not None
+                             else None)
+                        )
+                    except (TypeError, ValueError):
+                        self.last_completion_tokens = None
+                        self.last_total_tokens = None
                 if "choices" in response_data and len(response_data["choices"]) > 0:
                     message = response_data["choices"][0].get("message", {})
 
@@ -766,6 +782,15 @@ class ModelConnection:
                 self.last_prompt_tokens = int(result.input_tokens)
             except (TypeError, ValueError):
                 pass
+        try:
+            self.last_completion_tokens = int(result.output_tokens) if result.output_tokens else None
+            self.last_total_tokens = (
+                (self.last_prompt_tokens or 0) + (self.last_completion_tokens or 0)
+                if (self.last_prompt_tokens or self.last_completion_tokens) else None
+            )
+        except (TypeError, ValueError):
+            self.last_completion_tokens = None
+            self.last_total_tokens = None
         # 截断信号：各协议的截断标记不同，统一归一成 "length"
         if result.finish_reason:
             self.last_finish_reason = _normalize_finish_reason(result.finish_reason)

@@ -128,6 +128,10 @@ class ToolMixin:
                         msg += f"\n{hint}"
                     return {"result": msg, "success": False}
 
+            from .minimal_tools import is_minimal_enabled, allowed_tool_names, minimal_tool_block_message
+            if is_minimal_enabled() and tool_name not in allowed_tool_names():
+                return {"result": minimal_tool_block_message(tool_name), "success": False}
+
             # ── 安全检查 ──
             safety = get_safety()
             allowed, msg = safety.check(tool_name, json.dumps(arguments, ensure_ascii=False))

@@ -61,21 +61,23 @@ class Liugin(LiuginSkill):
         self.name = "file_manager"
         self.description = "文件管理器 - 文件和目录的创建、读写、复制、移动、删除、搜索"
         self.tags = ["文件", "目录", "管理", "file", "复制", "删除", "搜索", "mkdir",
-                     "读取", "写入", "移动", "重命名"]
+                     "读取", "写入", "移动", "重命名", "grep", "find", "查找", "代码搜索", "搜代码"]
         self.usage = """文件管理器
-
 参数:
-  operation   list / read / write / append / copy / move / delete / search / info / mkdir
-  path        目标路径
-  content     写入或追加的内容（write / append 用）
-  destination 目标路径（copy / move 用）
-  pattern     匹配模式（list / search 用）
-  recursive   是否递归（delete 用）
+  operation     list / read / write / append / copy / move / delete / search / grep / find / info / mkdir
+  path          目标路径（search 默认当前目录，可传目录或单个文件）
+  query         search 的内容关键词（推荐）或正则（配合 regex=true）
+  pattern       find 时按文件名匹配（如 *.py）；search 时含 * ? 作文件名过滤，否则作内容关键词
+  file_pattern  search 时可选文件名过滤（如 *.py），与 query 搭配缩小范围
+  content       write/append 写入内容；search 时也可作内容关键词
+  destination   copy / move 目标路径
+  regex         search 是否正则匹配（默认 false）；ignore_case 默认 true；limit 默认 50
 
 示例:
-  {"operation": "list", "path": "~/Desktop"}
-  {"operation": "write", "path": "a.py", "content": "print(1)\\n"}
-  {"operation": "copy", "path": "a.py", "destination": "b.py"}
+  按内容搜代码: {"operation": "search", "path": ".", "query": "def hello", "file_pattern": "*.py"}
+  正则搜代码:   {"operation": "grep", "path": "src", "query": "class \\w+Error", "regex": true}
+  按文件名找:   {"operation": "find", "path": ".", "pattern": "*.py"} 或 {"operation": "search", "pattern": "*.py"}
+  读文件:       {"operation": "read", "path": "a.py"}
 """
 
     def _auto_lsp_check(self, filepath: str) -> str:
@@ -123,17 +125,23 @@ class Liugin(LiuginSkill):
                 "operation": {
                     "type": "string",
                     "enum": ["list", "read", "write", "append", "copy",
-                             "move", "delete", "search", "info", "mkdir"],
+                             "move", "delete", "search", "grep", "find", "info", "mkdir"],
                     "description": (
                         "list=列出目录 / read=读取文件 / write=覆盖写入 / append=追加 / "
-                        "copy=复制 / move=移动或重命名 / delete=删除 / search=搜索 / "
+                        "copy=复制 / move=移动或重命名 / delete=删除 / "
+                        "search=搜索（默认搜内容，也支持文件名） / grep=按内容搜代码 / find=按文件名搜文件 / "
                         "info=详情 / mkdir=创建目录"
                     )
                 },
-                "path": {"type": "string", "description": "目标路径（文件或目录）"},
-                "content": {"type": "string", "description": "写入/追加的内容（write、append 必填）"},
+                "path": {"type": "string", "description": "搜索目录或单个文件路径（默认当前目录 .）"},
+                "query": {"type": "string", "description": "search/grep 专用：文件内容关键词或正则（最推荐的传参方式）"},
+                "pattern": {"type": "string", "description": "search 时：含 * ? 视为文件名过滤（如 *.py），否则视为内容关键词；find 时强制为文件名模式"},
+                "file_pattern": {"type": "string", "description": "search 时可选：文件名过滤通配符（如 *.py），与 query 内容关键词搭配使用"},
+                "content": {"type": "string", "description": "write/append 为写入内容；search 时也可作为内容关键词（同 query）"},
+                "regex": {"type": "boolean", "description": "search/grep 时是否按正则表达式匹配内容，默认 false", "default": False},
+                "ignore_case": {"type": "boolean", "description": "search/grep 时是否忽略大小写，默认 true", "default": True},
+                "limit": {"type": "integer", "description": "search/grep 最大返回条数，默认 50，最大 200", "default": 50},
                 "destination": {"type": "string", "description": "目标路径（copy、move 必填）"},
-                "pattern": {"type": "string", "description": "文件名匹配模式，如 *.py（list、search 用）"},
                 "recursive": {"type": "boolean", "description": "list 时递归展开子目录；delete 时递归删除", "default": False}
             },
             "required": ["operation"]
@@ -163,6 +171,7 @@ class Liugin(LiuginSkill):
             if not operation:
                 return ToolResult.missing("操作类型 operation")
 
+            raw_operation = operation
             operation = self._OP_ALIASES.get(operation, operation)
 
             path = kwargs.get("path", "") or ""
@@ -196,11 +205,17 @@ class Liugin(LiuginSkill):
                 parts = [path, destination]
 
             elif operation == "search":
-                parts = [path] if path else []
-                if pattern:
-                    parts += ["-p", pattern]
-                if content:
-                    parts += ["-c", str(content)]
+                return self._do_search(
+                    path=path,
+                    pattern=pattern,
+                    query=kwargs.get("query") or "",
+                    content=content or "",
+                    file_pattern=kwargs.get("file_pattern") or "",
+                    regex=bool(kwargs.get("regex", False)),
+                    ignore_case=bool(kwargs.get("ignore_case", True)),
+                    limit=kwargs.get("limit") or 50,
+                    force_mode="content" if raw_operation == "grep" else ("name" if raw_operation == "find" else ""),
+                )
 
             else:
                 # 前缀已经会加「不支持的操作」，这里写清收到了什么、有哪些可选
@@ -491,11 +506,183 @@ class Liugin(LiuginSkill):
             else:
                 return ToolResult.fail("目录不为空，用 -r 递归删除", ErrorCode.INVALID_ARGS)
 
+    _SEARCH_SKIP_DIRS = {
+        '.git', '.hg', '.svn', 'node_modules', '__pycache__', '.venv', 'venv',
+        'env', '.idea', '.vscode', '.pytest_cache', '.mypy_cache', '.ruff_cache',
+        'dist', 'build', '.next', '.tox', '.cache',
+    }
+
+    def _do_search(self, path="", pattern="", query="", content="", file_pattern="",
+                   regex=False, ignore_case=True, limit=50, force_mode="") -> SkillResult:
+        import fnmatch
+
+        try:
+            limit = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+
+        root = _resolve_cross_platform_path(path or ".")
+        if not os.path.exists(root):
+            return ToolResult.missing_path("路径", root).to_skill_result() if hasattr(ToolResult.missing_path("路径", root), "to_skill_result") else self._to_skill_result(ToolResult.missing_path("路径", root))
+
+        is_single_file = os.path.isfile(root)
+        base_dir = os.path.dirname(root) if is_single_file else root
+
+        pattern = (pattern or "").strip()
+        query = (query or "").strip()
+        content = (content or "") if content is not None else ""
+        file_pattern = (file_pattern or "").strip()
+
+        def has_glob(s_):
+            return any(ch in s_ for ch in ("*", "?", "["))
+
+        mode = force_mode  # "name" / "content" / ""
+        content_term = ""
+        name_pat = ""
+
+        if mode == "content":
+            content_term = query or content or pattern
+            name_pat = file_pattern
+        elif mode == "name":
+            name_pat = pattern or query or file_pattern
+        else:
+            if query:
+                mode = "content"
+                content_term = query
+                name_pat = file_pattern or (pattern if has_glob(pattern) else "")
+            elif content:
+                mode = "content"
+                content_term = str(content)
+                name_pat = file_pattern or pattern
+            elif pattern and has_glob(pattern):
+                mode = "name"
+                name_pat = pattern
+            elif pattern:
+                # 无通配符的 pattern：先按内容关键词搜，搜不到再兜底按文件名搜
+                mode = "smart"
+                content_term = pattern
+            else:
+                # 无关键词：列出文件
+                mode = "name"
+                name_pat = file_pattern or "*"
+
+        def name_match(fp):
+            if not name_pat:
+                return True
+            fn = os.path.basename(fp)
+            rel = os.path.relpath(fp, base_dir).replace("\\", "/")
+            if has_glob(name_pat):
+                return fnmatch.fnmatch(fn, name_pat) or fnmatch.fnmatch(rel, name_pat)
+            return name_pat.lower() in fn.lower() or name_pat.lower() in rel.lower()
+
+        # 收集候选文件
+        candidates = []
+        if is_single_file:
+            if name_match(root):
+                candidates.append(root)
+        else:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = sorted(d for d in dirnames if d not in self._SEARCH_SKIP_DIRS and not d.startswith('.'))
+                for fn in sorted(filenames):
+                    if fn.startswith('.'):
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    if name_match(fp):
+                        candidates.append(fp)
+            candidates.sort()
+
+        # 文件名模式或纯列举直接输出
+        if mode == "name":
+            items = [os.path.relpath(fp, base_dir).replace("\\", "/") for fp in candidates]
+            total = len(items)
+            shown = items[:limit]
+            if not total:
+                return SkillResult(success=True, message=f"未找到匹配文件名 '{name_pat}' 的文件（搜索范围: {root}）")
+            head = f"文件名匹配结果 ({total} 个" + (f"，仅显示前 {len(shown)} 个" if total > limit else "") + "):\n"
+            return SkillResult(success=True, message=head + "\n".join(shown))
+
+        # 内容匹配（mode in content / smart）
+        content_results = []
+        content_total = 0
+        compiled = None
+        regex_note = ""
+        if regex and content_term:
+            import re as _re
+            try:
+                compiled = _re.compile(content_term, _re.I if ignore_case else 0)
+            except _re.error as e:
+                regex_note = f"（正则无效已回退普通文本匹配: {e}）"
+                compiled = None
+
+        scanned_files = 0
+        for fp in candidates:
+            try:
+                if os.path.getsize(fp) > 8 * 1024 * 1024:
+                    continue
+                with open(fp, 'rb') as fb:
+                    head_bytes = fb.read(8192)
+                    if b'\x00' in head_bytes:
+                        continue
+                    raw = head_bytes + fb.read()
+                text = None
+                for enc in ('utf-8-sig', 'utf-8', 'gbk'):
+                    try:
+                        text = raw.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                if text is None:
+                    text = raw.decode('utf-8', errors='replace')
+            except (OSError, IOError):
+                continue
+            scanned_files += 1
+            rel = os.path.relpath(fp, base_dir).replace("\\", "/")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if compiled is not None:
+                    hit = bool(compiled.search(line))
+                elif ignore_case:
+                    hit = content_term.lower() in line.lower()
+                else:
+                    hit = content_term in line
+                if hit:
+                    content_total += 1
+                    if len(content_results) < limit:
+                        content_results.append(f"{rel}:{lineno}: {line.strip()[:140]}")
+
+        if content_total > 0:
+            head = (f"内容搜索结果 ({content_total} 处命中，显示 {len(content_results)} 条{regex_note}，"
+                    f"关键词: {content_term!r}，搜索文件 {scanned_files} 个):\n")
+            return SkillResult(success=True, message=head + "\n".join(content_results))
+
+        if mode == "smart":
+            # 内容零命中时兜底搜文件名包含
+            fn_items = [os.path.relpath(fp, base_dir).replace("\\", "/")
+                        for fp in candidates if content_term.lower() in os.path.basename(fp).lower()]
+            if fn_items:
+                shown = fn_items[:limit]
+                return SkillResult(
+                    success=True,
+                    message=(f"文件内容未搜到 '{content_term}'；但找到 {len(fn_items)} 个文件名包含该词的文件"
+                             f"（若要搜文件名请用 operation=find）：\n" + "\n".join(shown))
+                )
+            return SkillResult(
+                success=True,
+                message=(f"未找到匹配 '{content_term}'（已同时搜索文件内容和文件名，扫描 {scanned_files} 个文件，范围: {root}）。"
+                         f"提示：可用 file_pattern='*.py' 限定文件类型，或用 regex=true 正则匹配。")
+            )
+
+        return SkillResult(
+            success=True,
+            message=(f"未找到包含 {content_term!r} 的内容（扫描 {scanned_files} 个文件{regex_note}，范围: {root}）。"
+                     f"提示：可用 file_pattern 限定文件类型，或放宽关键词。")
+        )
+
     def _op_search(self, args: List[str]):
+        """命令行/旧调用兼容入口：目录 [-p 文件名] [-c 内容词]"""
         if not args:
             return ToolResult.missing("搜索目录")
-        directory = _resolve_cross_platform_path(args[0])
-        pattern, content_search = None, None
+        directory = args[0]
+        pattern, content_search = "", ""
         i = 1
         while i < len(args):
             if args[i] == "-p" and i + 1 < len(args):
@@ -503,35 +690,8 @@ class Liugin(LiuginSkill):
             elif args[i] == "-c" and i + 1 < len(args):
                 content_search = args[i + 1]; i += 1
             i += 1
-
-        if not os.path.isdir(directory):
-            return ToolResult.missing_path("目录", directory)
-
-        results = []
-        for root, dirs, files in os.walk(directory):
-            for fn in files:
-                if pattern and not Path(fn).match(pattern):
-                    continue
-                fp = os.path.join(root, fn)
-                rel = os.path.relpath(fp, directory)
-                if content_search:
-                    try:
-                        with open(fp, 'r', encoding='utf-8') as f:
-                            for i, line in enumerate(f, 1):
-                                if content_search in line:
-                                    results.append(f"{rel}:{i}: {line.strip()[:80]}")
-                                    if len(results) >= 50:
-                                        break
-                    except (UnicodeDecodeError, IOError):
-                        continue
-                else:
-                    results.append(rel)
-                if len(results) >= 50:
-                    break
-            if len(results) >= 50:
-                break
-
-        return ToolResult.ok(f"搜索结果 ({len(results)}):\n" + '\n'.join(results), tool_name="file_manager") if results else ToolResult.ok("未找到匹配", tool_name="file_manager")
+        res = self._do_search(path=directory, pattern=pattern, content=content_search)
+        return ToolResult.ok(res.message, tool_name="file_manager") if res.success else ToolResult.fail(res.error or "搜索失败")
 
     def _op_info(self, args: List[str]):
         if not args:

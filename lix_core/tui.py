@@ -8,7 +8,7 @@
   │  ▸ s1      │    问题…                                 │
   │    s2      │  ● Lix                                  │
   │ FILES      │    回答…                                 │
-  │  📂 src    │  ⚙ code_editor edit foo.py          ✓  │
+  │  · src    │  ◈ code_editor edit foo.py          ✓  │
   │            ├─────────────────────────────────────────┤
   │            │ ┃ 输入消息…                    NORMAL   │ composer
   │            │   -- INSERT -- │ Esc 切模式 │ …          │ 模式提示
@@ -16,7 +16,7 @@
   │ 就绪 │ openai │ 12条对话 │ ▓▓▓░░ 1.2k/8k             │ 状态栏
   └──────────────────────────────────────────────────────┘
 
-消息流用 role 标记（❯/●/⚙）而非气泡框，代码块保留 Syntax 高亮；
+消息流用 role 标记（❯/●/◈）而非气泡框，代码块保留 Syntax 高亮；
 Vim 模态编辑逻辑全部在 vim_keys.py（纯函数可单测），本文件只做按键映射。
 """
 
@@ -44,6 +44,7 @@ if TEXTUAL_AVAILABLE:
     import time
     import asyncio
     from textual.app import App, ComposeResult
+    from textual.theme import Theme
     from textual.containers import Horizontal, Vertical, VerticalScroll, Container
     from textual.widgets import Static, TextArea, Input, Rule
     from textual.widget import Widget
@@ -58,588 +59,648 @@ if TEXTUAL_AVAILABLE:
     from rich.panel import Panel
     from rich.box import ROUNDED
 
-    # ── TUI 主题色（iFlow CLI 0.5.19 实测色板 = Catppuccin Mocha）
-    #    取色方式：ConPTY 跑真 iflow，逐格解 ANSI 得到唯一四个前景色，
-    #    且全程未设置背景色（继承终端底色）。此处用 ansi_default 尽量等价。
+    # ── 三套主题（obsidian / amber / paper）──
+    # 色值逐项取自 .design/DESIGN.md §1.1（28 个语义名 + $faint / $border-strong）。
+    # $faint 仅作装饰色（│ ─ ░ ○），禁止用于任何文字；paper 的
+    # SUCCESS/WARNING 采用无障碍修正值 #166534 / #854d0e。
+    THEME_ORDER = ["obsidian", "amber", "paper"]
+
+    _THEME_SPECS = {
+        "obsidian": {
+            "bg": "#06080b", "bg-light": "#0a0e14", "bg-input": "#0a0e14",
+            "border": "#18202c", "border-focus": "#5eead4",
+            "text": "#c7d5e6", "text-dim": "#98a8bc", "text-muted": "#6a7c93",
+            "accent": "#5eead4", "accent2": "#38bdf8",
+            "success": "#4ade80", "warning": "#fbbf24", "error": "#f87171",
+            "user": "#38bdf8", "ai": "#c7d5e6",
+            "tool": "#6a7c93", "tool-err": "#f87171",
+            "code-bg": "#0a0e14", "glow": "#5eead4",
+            "thinking": "#a78bfa", "welcome-accent": "#5eead4", "black": "#06080b",
+            "logo-grad": ("#5eead4", "#38bdf8", "#a78bfa", "#c7d5e6"),
+            "cmd": "#a78bfa", "link": "#38bdf8", "status": "#5eead4",
+            "label": "#98a8bc", "icon": "#6a7c93",
+            "faint": "#3d4c5e", "border-strong": "#232f40",
+        },
+        "amber": {
+            "bg": "#0b0906", "bg-light": "#120f09", "bg-input": "#120f09",
+            "border": "#2a2216", "border-focus": "#ffb000",
+            "text": "#f0d9a8", "text-dim": "#c6b288", "text-muted": "#9b8a68",
+            "accent": "#ffb000", "accent2": "#ff8c42",
+            "success": "#a3d977", "warning": "#ffc857", "error": "#e05c4b",
+            "user": "#ff8c42", "ai": "#f0d9a8",
+            "tool": "#9b8a68", "tool-err": "#e05c4b",
+            "code-bg": "#120f09", "glow": "#ffb000",
+            "thinking": "#d9a5ff", "welcome-accent": "#ffb000", "black": "#0b0906",
+            "logo-grad": ("#ffb000", "#ff8c42", "#d9a5ff", "#f0d9a8"),
+            "cmd": "#d9a5ff", "link": "#ff8c42", "status": "#ffb000",
+            "label": "#c6b288", "icon": "#9b8a68",
+            "faint": "#5a4c36", "border-strong": "#3b3020",
+        },
+        "paper": {
+            "bg": "#f2efe7", "bg-light": "#faf8f2", "bg-input": "#faf8f2",
+            "border": "#dbd4c5", "border-focus": "#0f766e",
+            "text": "#2b2a26", "text-dim": "#4d4a40", "text-muted": "#6f6959",
+            "accent": "#0f766e", "accent2": "#0369a1",
+            "success": "#166534", "warning": "#854d0e", "error": "#b91c1c",
+            "user": "#0369a1", "ai": "#2b2a26",
+            "tool": "#6f6959", "tool-err": "#b91c1c",
+            "code-bg": "#faf8f2", "glow": "#0f766e",
+            "thinking": "#6d28d9", "welcome-accent": "#0f766e", "black": "#f2efe7",
+            "logo-grad": ("#0f766e", "#0369a1", "#6d28d9", "#2b2a26"),
+            "cmd": "#6d28d9", "link": "#0369a1", "status": "#0f766e",
+            "label": "#4d4a40", "icon": "#6f6959",
+            "faint": "#9c9382", "border-strong": "#c3baa7",
+        },
+    }
+
+    # 语义名（Rich 样式自用）→ CSS 变量名
+    _VAR_MAP = {
+        "BG": "bg", "BG_LIGHT": "bg-light", "BG_INPUT": "bg-input",
+        "BORDER": "border", "BORDER_FOCUS": "border-focus",
+        "TEXT": "text", "TEXT_DIM": "text-dim", "TEXT_MUTED": "text-muted",
+        "ACCENT": "accent", "ACCENT2": "accent2",
+        "SUCCESS": "success", "WARNING": "warning", "ERROR": "error",
+        "USER": "user", "AI": "ai", "TOOL": "tool", "TOOL_ERR": "tool-err",
+        "CODE_BG": "code-bg", "GLOW": "glow", "THINKING": "thinking",
+        "WELCOME_ACCENT": "welcome-accent", "BLACK": "black",
+        "LOGO_GRAD": "logo-grad", "CMD": "cmd", "LINK": "link",
+        "STATUS": "status", "LABEL": "label", "ICON": "icon",
+        "FAINT": "faint", "BORDER_STRONG": "border-strong",
+    }
+
     class _Theme:
-        BG = "ansi_default"      # iflow 不刷背景 → 用终端默认
-        BG_LIGHT = "#1e1e2e"     # Catppuccin base（面板）
-        BG_INPUT = "ansi_default"# 输入区同样不刷背景
-        BORDER = "#6c7086"       # overlay0：盒子/帮助文本/占位符（实测主色相）
-        BORDER_FOCUS = "#89b4fa" # blue
-        TEXT = "#cdd6f4"         # text
-        TEXT_DIM = "#6c7086"     # overlay0
-        TEXT_MUTED = "#585b70"   # surface2
-        ACCENT = "#89b4fa"       # blue：分隔线 / 智能模式
-        ACCENT2 = "#cba6f7"      # mauve：> 提示符 / 快捷键
-        SUCCESS = "#a6e3a1"      # green
-        WARNING = "#f9e2af"      # yellow：目录提示行
-        ERROR = "#f38ba8"        # red
-        USER = "#89b4fa"
-        AI = "#cdd6f4"
-        TOOL = "#6c7086"
-        TOOL_ERR = "#f38ba8"
-        CODE_BG = "#181825"      # mantle
-        GLOW = "#89b4fa"
-        THINKING = "#6c7086"
-        WELCOME_ACCENT = "#cdd6f4"
-        BLACK = "ansi_default"
+        """语义名兼容命名空间（默认 obsidian；不再作为 CSS 硬编码来源）。"""
+        pass
 
-        # ── 语义色分工：每个强调色只承担一类信息，不再兼任 ──
-        # logo 渐变（顶部紫 → 中蓝 → 底青），与正文强调色分开
-        LOGO_GRAD = ("#cba6f7", "#b4befe", "#89b4fa", "#74c7ec")
-        # 命令/快捷键：紫（原来是蓝），与普通链接区分
-        CMD = "#cba6f7"
-        # 交互元素（按钮、链接、可点击项）：蓝
-        LINK = "#89b4fa"
-        # 状态标签（模型名、模式名）：青，与上面的蓝区分
-        STATUS = "#74c7ec"
-        # 信息框分组小标题：灰中偏亮
-        LABEL = "#9399b2"
-        # 图标符号：暗紫，作为视觉锚点但不抢戏
-        ICON = "#7f849c"
+    for _name, _value in _THEME_SPECS["obsidian"].items():
+        setattr(_Theme, _name.upper(), _value)
 
 
-    _TUI_CSS = f"""
-    Screen {{
-        background: {_Theme.BG};
-        transition: background 300ms in_out_cubic;
-    }}
-
-    #app-container {{
-        height: 100%;
-        width: 100%;
-    }}
-
-    /* ── 左侧栏（默认隐藏：iflow 原版无侧栏，单列纯净布局）── */
-    #sidebar {{
-        width: 30;
-        min-width: 30;
-        height: 1fr;
-        background: {_Theme.BG_LIGHT};
-        border-right: wide {_Theme.BORDER};
-        display: none;
-        transition: width 300ms in_out_cubic, opacity 300ms in_out_cubic;
+    _TUI_CSS = """
+    Screen {
+        background: $bg;
         overflow: hidden;
-    }}
+        scrollbar-size-vertical: 0;
+        transition: background 150ms in_out_cubic;
+    }
 
-    #sidebar.visible {{
+    #app-container {
+        height: 1fr;
+        width: 100%;
+    }
+
+    /* ── 三栏格网：27 / 1fr / 29，列分隔 1 格 │ ── */
+    #sidebar {
+        width: 27;
+        min-width: 27;
+        height: 1fr;
+        background: $bg-light;
+        border-right: solid $border;
+        padding: 0 1;
         display: block;
-    }}
+        transition: width 150ms in_out_cubic, opacity 150ms in_out_cubic;
+        overflow: hidden;
+    }
 
-    #sidebar.hidden {{
+    #sidebar.visible {
+        display: block;
+    }
+
+    #sidebar.hidden {
+        display: none;
         width: 0;
         min-width: 0;
-        opacity: 0;
         border: none;
         overflow: hidden;
-    }}
+    }
 
-    #sidebar-tabs {{
+    /* W < 80：f1 呼出浮层抽屉，不挤压中栏 */
+    #sidebar.drawer {
+        display: block;
+        width: 26;
+        min-width: 26;
+        max-width: 100%;
+        dock: left;
+        layer: 1;
+        height: 1fr;
+        border-right: solid $border;
+        border-left: none;
+        padding: 0 1;
+    }
+
+    #inspector {
+        width: 29;
+        min-width: 29;
+        height: 1fr;
+        background: $bg-light;
+        border-left: solid $border;
+        padding: 0 1;
+        display: block;
+        overflow: hidden;
+    }
+
+    .insp-group {
+        height: auto;
+        color: $text;
+        padding: 0 0 1 0;
+    }
+
+    #sidebar-tabs {
         height: 1;
         width: 100%;
         dock: top;
-        background: {_Theme.BG};
+        background: $bg;
         padding: 0;
-    }}
-    .sidebar-tab {{
+    }
+    .sidebar-tab {
         display: block;
         height: 1;
         padding: 0 1;
-        color: {_Theme.TEXT_DIM};
-        text-style: bold;
-    }}
-    .sidebar-tab:hover {{
-        color: {_Theme.TEXT_MUTED};
-    }}
-    .sidebar-tab-active {{
-        color: {_Theme.ACCENT};
-        border-bottom: solid {_Theme.ACCENT};
-    }}
+        color: $text-dim;
+    }
+    .sidebar-tab:hover {
+        color: $text-muted;
+    }
+    .sidebar-tab-active {
+        color: $accent;
+        border-bottom: solid $accent;
+    }
 
-    #sidebar-content {{
+    #sidebar-content {
         height: 1fr;
-        padding: 0 1;
-    }}
-    .panel-section {{
-        padding: 1 0 0 0;
-        border-bottom: solid {_Theme.BORDER};
-    }}
-    .panel-section.hidden {{
-        display: none;
-    }}
-    .panel-title {{
-        color: {_Theme.TEXT_DIM};
+        padding: 0;
+    }
+    .panel-section {
         padding: 0 0 1 0;
-    }}
+        border-bottom: solid $border;
+    }
+    .panel-section.hidden {
+        display: none;
+    }
+    .panel-title {
+        color: $text-dim;
+        padding: 0 0 1 0;
+    }
 
-    .engine-item {{
+    .engine-item {
         padding: 0 1;
-        color: {_Theme.TEXT_MUTED};
-    }}
-    .engine-item-active {{
+        color: $text-muted;
+    }
+    .engine-item-active {
         padding: 0 1;
-        color: {_Theme.SUCCESS};
-        text-style: bold;
-    }}
-    .tool-item {{
+        color: $success;
+    }
+    .tool-item {
         padding: 0 0 0 1;
-        color: {_Theme.TEXT_MUTED};
-    }}
-    .file-tree-item {{
+        color: $text-muted;
+    }
+    .file-tree-item {
         padding: 0 0 0 1;
-        color: {_Theme.TEXT_MUTED};
-    }}
-    .file-tree-dir {{
-        color: {_Theme.ACCENT};
-        text-style: bold;
-    }}
-    .session-item {{
+        color: $text-muted;
+    }
+    .file-tree-dir {
+        color: $accent;
+    }
+    .session-item {
         padding: 0 0 0 1;
-        color: {_Theme.TEXT_MUTED};
-    }}
-    .session-item-active {{
-        color: {_Theme.SUCCESS};
-        text-style: bold;
-    }}
-    .plan-badge {{
-        color: {_Theme.WARNING};
-        text-style: bold;
-    }}
+        color: $text-muted;
+    }
+    .session-item-active {
+        color: $success;
+    }
+    .plan-badge {
+        color: $warning;
+    }
 
     /* ── 命令面板（同屏覆盖层）── */
-    #pal-overlay {{
+    #pal-overlay {
         display: none;
         dock: top;
         layer: 1;
         width: 100%;
         height: 100%;
         align: center middle;
-        background: #000000;
-    }}
-    #pal-box {{
+        background: $bg;
+    }
+    #pal-box {
         width: 76;
         height: auto;
         max-height: 90%;
-        background: {_Theme.BG_LIGHT};
-        border: tall {_Theme.BORDER_FOCUS};
+        background: $bg-light;
+        border: solid $border-strong;
         padding: 0 1 1 1;
         margin: 2 4;
-    }}
-    #pal-title {{
-        color: {_Theme.TEXT};
-        text-style: bold;
+    }
+    #pal-title {
+        color: $text;
         padding: 0 0 0 1;
-    }}
-    #pal-hint {{
-        color: {_Theme.TEXT_DIM};
+    }
+    #pal-hint {
+        color: $text-dim;
         height: 1;
         padding: 0 0 0 1;
-    }}
+    }
+    /* ── 快捷键速查浮层（同屏常驻 show/hide，不走 ModalScreen 剪枝）── */
+    #keys-overlay {
+        display: none;
+        dock: top;
+        layer: 3;
+        width: 100%;
+        height: 100%;
+        align: center middle;
+        background: $bg;
+    }
+    #keys-card {
+        width: 98;
+        max-width: 96%;
+        height: auto;
+        max-height: 92%;
+        background: $bg-light;
+        border: solid $border-strong;
+        padding: 1 2;
+        margin: 1 2;
+    }
+    /* F6 在 W<104 时以右侧浮层抽屉打开右栏，不挤压中栏 */
+    #inspector.drawer {
+        display: block;
+        dock: right;
+        layer: 2;
+        width: 29;
+        min-width: 29;
+        background: $bg-light;
+        border-left: solid $border-strong;
+    }
     /* Input 自带 border，会与 #pal-box 的 tall 边框叠成双层乱码框。
        这里显式去掉 Input 的边框，只保留底色 —— 外层 #pal-box 已经提供了边框。
        height:1 让输入框只占一行，去掉 Textual 默认的 3 行留白。 */
-    #pal-input {{
-        background: {_Theme.BG};
+    #pal-input {
+        background: $bg;
         border: none;
         height: 1;
         padding: 0 1;
         margin: 0 0 1 0;
-    }}
-    #pal-input:focus {{
+    }
+    #pal-input:focus {
         border: none;
-    }}
-    #pal-list {{
+    }
+    #pal-list {
         height: auto;
         max-height: 14;
-        scrollbar-color: {_Theme.TEXT_MUTED};
-        scrollbar-color-hover: {_Theme.BORDER};
+        scrollbar-color: $text-muted;
+        scrollbar-color-hover: $border;
         scrollbar-size-vertical: 1;
-    }}
+    }
     /* 详情行：height 1 + 上 padding 1 会把内容挤出可视区（实测整行不显示），
        改成 height 2，padding 只留左边距 */
-    #pal-detail {{
+    #pal-detail {
         height: 2;
         padding: 0 1 0 1;
-        color: {_Theme.TEXT_DIM};
-        background: {_Theme.BG_LIGHT};
-    }}
-    .pal-item {{
+        color: $text-dim;
+        background: $bg-light;
+    }
+    .pal-item {
         padding: 0 1;
-        color: {_Theme.TEXT};
-    }}
-    .pal-sel {{
-        background: #26456b;
-        color: {_Theme.TEXT};
-        text-style: bold;
-    }}
-    .pal-dim {{
-        color: {_Theme.TEXT_DIM};
-    }}
+        color: $text;
+    }
+    .pal-sel {
+        background: $bg-light;
+        color: $accent;
+    }
+    .pal-dim {
+        color: $text-dim;
+    }
     /* 分组标题：比条目更暗，让层级一眼可辨 */
-    .pal-group {{
-        color: {_Theme.TEXT_MUTED};
+    .pal-group {
+        color: $text-muted;
         text-style: none;
         padding: 1 1 0 1;
-    }}
+    }
 
-    /* ── 中间消息流 ── */
-    #main {{
+    /* ── 中间消息流（W=120 时正文 62 格：64 − 左右各 1 格内边距）── */
+    #main {
         width: 1fr;
         height: 1fr;
-    }}
-
-    #chat-scroll {{
-        height: 1fr;
-        background: {_Theme.BG};
-        scrollbar-color: {_Theme.BORDER};
-        scrollbar-color-hover: {_Theme.TEXT_MUTED};
         padding: 0 1;
-    }}
+    }
+
+    #chat-scroll {
+        height: 1fr;
+        background: $bg;
+        scrollbar-color: $border;
+        scrollbar-color-hover: $text-muted;
+        padding: 0;
+    }
 
     /* 等待指示条：固定在消息流与输入框之间，不随消息滚动、不参与 mount 竞态。
        AI 处理期间一直刷新 spinner + 累计秒数，避免用户误判卡死。 */
-    #stage-line {{
+    #stage-line {
         height: 1;
         padding: 0 1;
-        color: {_Theme.THINKING};
+        color: $thinking;
         text-style: italic;
         display: none;
-    }}
+    }
 
-    #stage-line.active {{
+    #stage-line.active {
         display: block;
-    }}
+    }
 
     /* opencode 式 role 标记消息行 */
-    .msg-user {{
-        color: {_Theme.USER};
+    .msg-user {
+        color: $user;
         padding: 1 0 0 1;
-        text-style: bold;
-    }}
+    }
 
-    .msg-ai {{
-        color: {_Theme.AI};
+    .msg-ai {
+        color: $ai;
         padding: 0 1;
-    }}
+    }
 
-    .msg-system {{
-        color: {_Theme.ACCENT};
+    .msg-system {
+        color: $accent;
         padding: 0 1;
-    }}
+    }
 
-    .msg-tool-ok {{
-        color: {_Theme.TOOL};
+    .msg-tool-ok {
+        color: $tool;
         padding: 0 1;
-    }}
+    }
 
-    .msg-tool-err {{
-        color: {_Theme.TOOL_ERR};
+    .msg-tool-err {
+        color: $tool-err;
         padding: 0 1;
-    }}
+    }
 
-    .msg-thinking {{
-        color: {_Theme.THINKING};
+    .msg-thinking {
+        color: $thinking;
         text-style: italic;
         padding: 0 1;
-    }}
+    }
 
-    .msg-error {{
-        color: {_Theme.ERROR};
+    .msg-error {
+        color: $error;
         padding: 0 1;
-    }}
+    }
 
-    .msg-dim {{
-        color: {_Theme.TEXT_DIM};
+    .msg-dim {
+        color: $text-dim;
         padding: 0 1;
-    }}
+    }
 
-    .msg-warn {{
-        color: {_Theme.WARNING};
+    .msg-warn {
+        color: $warning;
         padding: 0 1;
-    }}
+    }
 
-    .msg-welcome {{
-        color: {_Theme.WELCOME_ACCENT};
+    .msg-welcome {
+        color: $welcome-accent;
         padding: 0 1;
-        text-style: bold;
-    }}
+    }
 
-    .msg-welcome-line {{
-        color: {_Theme.WELCOME_ACCENT};
-        padding: 0 1;
-        text-style: bold;
-        opacity: 0;
-        transition: opacity 400ms in_out_cubic;
-    }}
-
-    .msg-welcome-line.visible {{
-        opacity: 1;
-    }}
-
-    .msg-system-line {{
-        color: {_Theme.ACCENT};
+    .msg-welcome-line {
+        color: $welcome-accent;
         padding: 0 1;
         opacity: 0;
-        transition: opacity 400ms in_out_cubic;
-    }}
+        transition: opacity 150ms in_out_cubic;
+    }
 
-    .msg-system-line.visible {{
+    .msg-welcome-line.visible {
         opacity: 1;
-    }}
+    }
 
-    .thinking-indicator {{
-        color: {_Theme.THINKING};
+    .msg-system-line {
+        color: $accent;
+        padding: 0 1;
+        opacity: 0;
+        transition: opacity 150ms in_out_cubic;
+    }
+
+    .msg-system-line.visible {
+        opacity: 1;
+    }
+
+    .thinking-indicator {
+        color: $thinking;
         text-style: italic;
         padding: 0 1;
-    }}
+    }
 
-    .code-block {{
-        background: {_Theme.CODE_BG};
-        border: wide {_Theme.BORDER};
+    .code-block {
+        background: $code-bg;
+        border: wide $border;
         padding: 0 1;
         margin: 0 2 0 2;
-    }}
+    }
 
-    /* ── 底部 composer（iflow 实测：上蓝线 → > 输入 → 下蓝线 → 两行状态）── */
-    #input-area {{
-        height: auto;
-        min-height: 3;
-        max-height: 14;
+    /* ── 底部 composer：1 行 ─ 规则 + 1 行 U+276F 输入 + 2 行状态 ── */
+    #input-area {
+        height: 2;
+        width: 100%;
         padding: 0;
-        background: {_Theme.BG};
-    }}
+        background: $bg;
+    }
 
-    #input-rule-top, #input-rule-bottom {{
+    #input-rule-top {
         height: 1;
-        width: 95%;
+        width: 100%;
         margin: 0;          /* Textual Rule 默认 margin: 1 0，必须清零才贴着输入行 */
-        color: {_Theme.ACCENT};
-        background: {_Theme.BG};
-    }}
+        color: $border;
+        background: $bg;
+    }
 
-    #input-line {{
-        height: auto;
+    #input-rule-bottom {
+        display: none;
+    }
+
+    #input-line {
+        height: 1;
         min-height: 1;
         width: 100%;
         padding: 0 0 0 1;
-        background: {_Theme.BG};
-    }}
+        background: $bg;
+    }
 
-    #input-prompt {{
-        color: {_Theme.ACCENT2};
+    #input-prompt {
+        color: $accent;
         width: 2;
         height: 1;
-        background: {_Theme.BG};
-    }}
+        background: $bg;
+    }
 
-    #user-input {{
+    #user-input {
         height: auto;
         min-height: 1;
         max-height: 10;
-        background: {_Theme.BG};
-        color: {_Theme.TEXT};
+        background: $bg;
+        color: $text;
         padding: 0;
         border: none;
         width: 1fr;
-    }}
+    }
 
-    #user-input:focus {{
-        background: {_Theme.BG};
-    }}
+    #user-input:focus {
+        background: $bg;
+    }
 
-    #user-input .text-area--cursor {{
-        color: {_Theme.ACCENT};
-    }}
+    #user-input .text-area--cursor {
+        color: $accent;
+    }
 
-    /* 占位符配色与 iflow 实测一致（#6c7086），光标底色做弱化 */
-    #user-input .text-area--placeholder {{
-        color: {_Theme.TEXT_DIM};
+    /* 占位符用 $text-muted（≥4.5:1），绝不用装饰色 $faint */
+    #user-input .text-area--placeholder {
+        color: $text-muted;
         text-style: none;
-    }}
+    }
 
     #user-input .text-area--cursor-block,
-    #user-input .text-area--cursor {{
-        background: {_Theme.TEXT_MUTED};
-    }}
+    #user-input .text-area--cursor {
+        background: $text-muted;
+    }
 
-    #user-input .text-area--cursor-line {{
-        background: {_Theme.BG_LIGHT} 50%;
-    }}
+    #user-input .text-area--cursor-line {
+        background: $bg-light 50%;
+    }
 
-    #user-input .text-area--selection {{
-        background: {_Theme.GLOW} 40%;
-    }}
+    #user-input .text-area--selection {
+        background: $glow 40%;
+    }
 
     /* ── Home hero（整块由 Python 按实测尺寸排版，这里只给底色）── */
-    #home-hero {{
+    #home-hero {
         height: auto;
         width: 100%;
         padding: 0;
-        background: {_Theme.BG};
-    }}
+        background: $bg;
+    }
 
-    #input-hint {{
+    /* 提示并入状态栏 L2 右侧，输入行下方不占位 */
+    #input-hint {
         height: 0;
-        color: {_Theme.TEXT_DIM};
-        padding: 0 1;
         display: none;
-    }}
-
-    #input-hint.visible {{
-        height: 1;
-        display: block;
-    }}
+    }
 
     /* ── 斜杠命令 / @文件 内联菜单 ──
        dock: top 让菜单贴在输入框正上方（原来是普通流式容器，
        会被聊天区挤到屏幕底部，还压住状态栏）。
        背景用 mantle（比面板更深一档），边框用 blue，
        与首页信息卡（无边框、灰边）区分开：这是「浮层」，不是「卡片」。 */
-    #slash-menu {{
+    #slash-menu {
         height: 0;
         width: 100%;
         padding: 0;
         display: none;
         dock: top;
-        background: {_Theme.CODE_BG};
+        background: $code-bg;
         border: none;
-    }}
+    }
 
-    #slash-menu.visible {{
+    #slash-menu.visible {
         display: block;
-    }}
+    }
 
     /* ── 状态栏（iflow 实测：两行，无内边距，紧贴分隔线）── */
-    #status-bar {{
+    #status-bar {
         height: 2;
         width: 100%;
-        background: {_Theme.BG};
-        color: {_Theme.TEXT};
+        background: $bg;
+        color: $text;
         padding: 0;
-    }}
+    }
 
-    #status-line-1 {{
+    #status-line-1 {
         height: 1;
         width: 100%;
-        padding: 0;
-        background: {_Theme.BG};
-    }}
-
-    #status-line-2 {{
-        height: 1;
-        width: 100%;
-        padding: 0;
-        background: {_Theme.BG};
-    }}
-
-    /* ── 顶栏：默认隐藏（iflow 无顶栏）── */
-    #tui-header {{
-        height: 0;
-        width: 100%;
-        display: none;
-        background: {_Theme.BG};
-        color: {_Theme.TEXT_DIM};
         padding: 0 1;
-    }}
+        background: $bg;
+    }
 
-    /* 剩余空间吸收器：Home 态留在状态栏下方，让内容顶对齐（iflow 同款） */
-    #home-filler {{
-        height: 1fr;
+    #status-line-2 {
+        height: 1;
         width: 100%;
-        background: {_Theme.BG};
-    }}
+        padding: 0 1;
+        background: $bg;
+    }
 
-    #main.chat-mode #home-filler {{
-        height: 0;
+    /* ── 顶栏：1 行内容 + 1 行 ─ 规则 ── */
+    #tui-header {
+        height: 2;
+        width: 100%;
+        display: block;
+        background: $bg;
+        color: $text-dim;
+        padding: 0 1;
+        border-bottom: solid $border;
+    }
+
+    /* Home 态内容留在 #app-container 内，不额外占位 */
+    #home-filler {
         display: none;
-    }}
+    }
 
-    .logo-line {{
-        color: #6e6e6e;
-        text-style: bold;
+    .logo-line {
+        color: $text-muted;
         text-align: center;
         padding: 0;
-    }}
-    .logo-line-b {{
-        color: #f0f0f0;
-        text-style: bold;
+    }
+    .logo-line-b {
+        color: $text;
         text-align: center;
         padding: 0;
-    }}
-    .home-tag {{
-        color: {_Theme.TEXT_DIM};
+    }
+    .home-tag {
+        color: $text-dim;
         text-align: center;
         padding: 1 0 2 0;
-    }}
-    .hint-line {{
-        color: {_Theme.TEXT_DIM};
+    }
+    .hint-line {
+        color: $text-dim;
         text-align: right;
         padding: 1 2 0 0;
-    }}
-    .hint-key {{
-        color: {_Theme.TEXT};
-        text-style: bold;
-    }}
-    .tip-line {{
-        color: {_Theme.TEXT_DIM};
+    }
+    .hint-key {
+        color: $text;
+    }
+    .tip-line {
+        color: $text-dim;
         text-align: center;
         padding: 2 0 0 0;
-    }}
-    .tip-dot {{
-        color: {_Theme.ACCENT2};
-        text-style: bold;
-    }}
+    }
+    .tip-dot {
+        color: $accent2;
+    }
 
     /* ── 消息行（iflow 扁平风：无底色块，只用 > / ● 前缀区分角色）── */
-    .msg-user-box {{
-        color: {_Theme.TEXT};
-        background: {_Theme.BG};
+    .msg-user-box {
+        color: $text;
+        background: $bg;
         padding: 1 0 0 1;
         margin: 0;
-    }}
-    .msg-user-meta {{
-        color: {_Theme.TEXT_DIM};
+    }
+    .msg-user-meta {
+        color: $text-dim;
         padding: 0 0 1 3;
-    }}
-    .md-body {{
-        color: {_Theme.TEXT};
-        background: {_Theme.BG};
+    }
+    .md-body {
+        color: $text;
+        background: $bg;
         padding: 0 1 0 1;
         margin: 0;
-    }}
-    .tool-row {{
-        color: {_Theme.TOOL};
+    }
+    .tool-row {
+        color: $tool;
         padding: 0 0 0 3;
-    }}
-    .tool-detail {{
-        color: {_Theme.TEXT_DIM};
+    }
+    .tool-detail {
+        color: $text-dim;
         padding: 0 0 0 5;
-    }}
-
-    /* ── 侧栏分节盒（┏━┫ 标题盒）── */
-    .panel-section {{
-        border: tall {_Theme.BORDER};
-        margin: 0 0 1 0;
-        padding: 0 0 0 0;
-        height: auto;
-        max-height: 14;
-        overflow: hidden;
-    }}
-    .panel-title {{
-        color: {_Theme.TEXT_MUTED};
-        text-style: bold;
-        padding: 0 1;
-        background: {_Theme.BG_LIGHT};
-    }}
+    }
 
     /* ── 精简欢迎 ── */
-    .welcome-compact {{
-        color: {_Theme.WELCOME_ACCENT};
+    .welcome-compact {
+        color: $welcome-accent;
         padding: 1 2;
-        border-bottom: solid {_Theme.BORDER};
-        text-style: bold;
-    }}
+        border-bottom: solid $border;
+    }
     """
 
     class _TUIBridge:
@@ -1124,22 +1185,27 @@ if TEXTUAL_AVAILABLE:
         return s + " " * max(0, width - _w(s))
 
     def _fuzzy_score(query: str, text: str) -> int:
-        """子序列模糊匹配打分：>0 = 命中。前缀命中 > 包含 > 子序列。"""
-        if not query:
+        """模糊匹配打分：>0 = 命中。支持空格分隔多词（每词均需命中，分数累加）。"""
+        if not query or not query.strip():
             return 1
-        q, t = query.lower(), text.lower()
-        if t.startswith(q):
-            return 1000 - len(t)
-        idx = t.find(q)
-        if idx >= 0:
-            return 500 - idx - len(t) // 10
-        ti = 0
-        for ch in q:
-            ti = t.find(ch, ti)
-            if ti < 0:
-                return 0
-            ti += 1
-        return 100 - len(t) // 10
+        t = text.lower()
+        total = 0
+        for q in query.lower().split():
+            if t.startswith(q):
+                total += 1000 - len(t)
+            else:
+                idx = t.find(q)
+                if idx >= 0:
+                    total += 500 - idx - len(t) // 10
+                else:
+                    ti = 0
+                    for ch in q:
+                        ti = t.find(ch, ti)
+                        if ti < 0:
+                            return 0
+                        ti += 1
+                    total += 100 - len(t) // 10
+        return total
 
     class CommandPalette(Vertical):
         """全功能模糊命令面板（opencode ctrl+p）——同屏覆盖层实现。
@@ -1201,7 +1267,7 @@ if TEXTUAL_AVAILABLE:
             wide 字符（CJK）若骑在切点上会被切成空白。底层 sidebar-content 右缘
             x=29 正好切在标题"命令面板"的"令"(28-30)中间 → 显示成"命  面板"。
             隐藏底层 = 消除全部多余切点，浮层自身边缘（22/24/96/98）不与 CJK 相交。"""
-            for wid in ("#tui-header", "#app-container", "#status-bar"):
+            for wid in ("#tui-header", "#app-container", "#input-area", "#status-bar"):
                 try:
                     self.app.query_one(wid).display = visible
                 except Exception:
@@ -1394,7 +1460,7 @@ if TEXTUAL_AVAILABLE:
                         w.display = True
                         continue
                     label, desc, kind = payload[:3]
-                    mark = {"cmd": "›", "tool": "⚙", "engine": "◈",
+                    mark = {"cmd": "›", "tool": "◈", "engine": "◈",
                             "session": "≡"}.get(kind, "·")
                     w.update(f"    {mark} {_pad_to(label, 18)} {_clip(desc, 40)}")
                     w.display = True
@@ -1547,7 +1613,7 @@ if TEXTUAL_AVAILABLE:
 
             t = Text()
             # ── 顶边框 ──
-            t.append("╭" + "─" * inner + "╮\n", style=_Theme.BORDER_FOCUS)
+            t.append("╭" + "─" * inner + "╮\n", style=self.app._c("BORDER_FOCUS"))
 
             for i in range(rows):
                 idx = self._offset + i
@@ -1556,10 +1622,10 @@ if TEXTUAL_AVAILABLE:
                 name, desc = self._items[idx]
                 sel = (idx == self._cursor)
                 # 选中行整行用亮色，非选中行用暗色；边框统一走 BORDER_FOCUS
-                edge = _Theme.BORDER_FOCUS
-                name_style = f"bold {_Theme.TEXT}" if sel else _Theme.TEXT
-                desc_style = f"bold {_Theme.TEXT}" if sel else _Theme.TEXT_DIM
-                gap_style = f"bold {_Theme.ACCENT}" if sel else _Theme.TEXT_MUTED
+                edge = self.app._c("BORDER_FOCUS")
+                name_style = self.app._c("TEXT") if sel else self.app._c("TEXT")
+                desc_style = self.app._c("TEXT") if sel else self.app._c("TEXT_DIM")
+                gap_style = self.app._c("ACCENT") if sel else self.app._c("TEXT_MUTED")
                 arrow = "›" if sel else " "
 
                 # 布局：箭头(1) + 空格(1) + 名称(desc_col) + 空格(1) + 说明(剩余)
@@ -1577,7 +1643,7 @@ if TEXTUAL_AVAILABLE:
                 t.append("│\n", style=edge)
 
             # ── 底边框 ──
-            t.append("╰" + "─" * inner + "╯\n", style=_Theme.BORDER_FOCUS)
+            t.append("╰" + "─" * inner + "╯\n", style=self.app._c("BORDER_FOCUS"))
 
             # ── 底部操作提示（替代原先的 ▼ / (i/N) 两行）──
             total = len(self._items) or 1
@@ -1589,8 +1655,8 @@ if TEXTUAL_AVAILABLE:
                 hint = "↑↓ 选择   Tab 补全   Enter 执行   Esc 关闭"
             if more:
                 hint += f"        还有 {total - self._offset - rows} 条"
-            t.append(" " + hint, style=_Theme.TEXT_MUTED)
-            t.append(f"   {cur}/{total}\n", style=_Theme.TEXT_MUTED)
+            t.append(" " + hint, style=self.app._c("TEXT_MUTED"))
+            t.append(f"   {cur}/{total}\n", style=self.app._c("TEXT_MUTED"))
             return t
 
 
@@ -1863,6 +1929,15 @@ if TEXTUAL_AVAILABLE:
             Binding("ctrl+u", "chat_half_up", "半页↑", show=True),
             Binding("ctrl+space", "toggle_focus", "聚焦切换", show=True),
             Binding("ctrl+x", "leader", "前缀", show=True),
+            # 主题热切换：t 仅输入框不聚焦时生效；alt+t / f5 用 priority 保证输入框内不被吞
+            Binding("t", "cycle_theme", "主题", show=False),
+            Binding("f5", "cycle_theme", "主题", show=False, priority=True),
+            Binding("alt+t", "cycle_theme", "换主题", show=False, priority=True),
+            # 右栏开关与快捷键教程浮层：priority=True 防止 TextArea 吞掉 F9/Ctrl+G
+            Binding("f6", "toggle_inspector", "右栏", show=False, priority=True),
+            Binding("f9", "show_keys", "快捷键", show=False, priority=True),
+            Binding("ctrl+g", "show_keys", "快捷键", show=False, priority=True),
+            Binding("?", "show_keys", "快捷键", show=False),
         ]
 
         sidebar_visible = var(True)
@@ -1872,6 +1947,18 @@ if TEXTUAL_AVAILABLE:
 
         def __init__(self, cli):
             super().__init__()
+            for name in THEME_ORDER:
+                spec = _THEME_SPECS[name]
+                self.register_theme(Theme(
+                    name=name,
+                    primary=spec["accent"],
+                    background=spec["bg"],
+                    foreground=spec["text"],
+                    dark=(name != "paper"),
+                    variables={k: v for k, v in spec.items() if k != "logo-grad"},
+                ))
+            self.theme = "obsidian"
+            self._active = dict(self.get_css_variables())
             self.cli = cli
             self.bridge = _TUIBridge(cli)
             self._thinking_widget = None
@@ -1891,45 +1978,207 @@ if TEXTUAL_AVAILABLE:
             self._cancel_event = None  # Esc 取消事件（轮间生效）
             self._leader_pending = False   # ctrl+x 前缀 chord 等待态
             self._footer_left = "就绪"
+            self._inspector_pref = True    # 右栏用户开关（F6）
+            self._inspector_drawer = False # W<104 时 F6 呼出的右侧浮层抽屉
+            self._tps_hist = []            # 真实 0.5s 采样的瞬时 tok/s 序列（画右栏折线图，跨生成结束保留）
+            self._tps_turn_active = False  # 新一轮生成开始时清空上一轮曲线
+            self._insp_tick = 0
             self._home_active = True
             self._saved_win_console_mode = None   # 防卷屏改过的控制台模式，退出时要还原
             self._win_decawm_set = False          # 是否已下发 ?7l（与上面各自独立还原）
 
         def compose(self) -> ComposeResult:
-            # ── 顶栏（默认隐藏，保留供命令面板切显隐）──
+            # ── 顶栏：1 行内容 + 1 行 ─ 规则 ──
             yield Static("", id="tui-header")
             with Horizontal(id="app-container"):
-                # ── 左侧栏（默认隐藏：iflow 无侧栏）──
-                with Vertical(id="sidebar"):
+                # ── 左栏：会话 / 工作区 / Agent 树 ──
+                with Vertical(id="sidebar", classes="visible"):
                     with VerticalScroll(id="sidebar-content"):
                         yield Vertical(id="panel-sessions", classes="panel-section")
                         yield Vertical(id="panel-files", classes="panel-section")
                         yield Vertical(id="panel-engine", classes="panel-section")
-                        yield Vertical(id="panel-status", classes="panel-section")
-                # ── 主列：Home hero / 消息流 / composer / 状态栏 / 剩余空间 ──
+                # ── 中栏：Home hero / 消息流 ──
                 with Vertical(id="main"):
                     yield Static("", id="home-hero", markup=False)
                     yield VerticalScroll(id="chat-scroll")
                     yield Static("", id="stage-line", markup=False)
-                    with Vertical(id="input-area"):
-                        yield Rule(id="input-rule-top")
-                        with Horizontal(id="input-line"):
-                            yield Static("> ", id="input-prompt", markup=False)
-                            yield VimSendTextArea(
-                                placeholder="  输入消息或@文件路径",
-                                id="user-input",
-                                soft_wrap=True,
-                                tab_behavior="indent",
-                            )
-                        yield Rule(id="input-rule-bottom")
-                        yield Static("", id="input-hint")
-                        yield SlashMenu(id="slash-menu")
-                    with Vertical(id="status-bar"):
-                        yield Static("", id="status-line-1")
-                        yield Static("", id="status-line-2")
                     yield Static("", id="home-filler")
+                # ── 右栏：上下文 / 吞吐 / 计划 / 本轮（全部真实数据源）──
+                with Vertical(id="inspector"):
+                    yield Static("", id="insp-context", classes="insp-group", markup=False)
+                    yield Static("", id="insp-throughput", classes="insp-group", markup=False)
+                    yield Static("", id="insp-plan", classes="insp-group", markup=False)
+                    yield Static("", id="insp-round", classes="insp-group", markup=False)
+                    yield Static("", id="insp-keys", classes="insp-group", markup=False)
+            # ── 输入行上规则 + U+276F 输入（横跨全宽）──
+            with Vertical(id="input-area"):
+                yield Rule(id="input-rule-top")
+                with Horizontal(id="input-line"):
+                    yield Static("❯ ", id="input-prompt", markup=False)
+                    yield VimSendTextArea(
+                        placeholder="输入消息或@文件路径",
+                        id="user-input",
+                        soft_wrap=True,
+                        tab_behavior="indent",
+                    )
+                yield Rule(id="input-rule-bottom")
+                yield Static("", id="input-hint")
+                yield SlashMenu(id="slash-menu")
+            # ── 状态栏 L1 + L2（横跨全宽）──
+            with Vertical(id="status-bar"):
+                yield Static("", id="status-line-1")
+                yield Static("", id="status-line-2")
             # 命令面板：同屏覆盖层（display=False 常驻，零剪枝开关）
             yield CommandPalette(id="pal-overlay")
+            # 快捷键速查浮层：同样走同屏覆盖层，避免 ModalScreen dismiss 剪枝死锁
+            with Vertical(id="keys-overlay"):
+                yield Static("", id="keys-card", markup=False)
+
+        # ── 当前主题取色 / 主题热切换 ──
+
+        def _c(self, key: str):
+            """从当前主题 CSS 变量读取色值；LOGO_GRAD 返回四档色元组。"""
+            var = _VAR_MAP.get(key, key.lower())
+            if key == "LOGO_GRAD":
+                return _THEME_SPECS.get(getattr(self, "theme", "obsidian"),
+                                        _THEME_SPECS["obsidian"])["logo-grad"]
+            active = getattr(self, "_active", None) or {}
+            return active.get(var) or _THEME_SPECS["obsidian"].get(var, "")
+
+        def _code_theme(self) -> str:
+            """深色主题用 monokai，浅色 paper 用 friendly（Pygments 内置）。"""
+            return "friendly" if getattr(self, "theme", "obsidian") == "paper" else "monokai"
+
+        def watch_theme(self, theme):
+            """原地重绘 CSS + 富文本色值，不重建 DOM，对话滚动位置不丢。"""
+            self._active = dict(self.get_css_variables())
+            try:
+                self.refresh_css(animate=False)
+            except Exception:
+                pass
+            self._refresh_theme_views()
+
+        def _refresh_theme_views(self):
+            if not hasattr(self, "bridge") or not getattr(self, "is_mounted", False):
+                return
+            self._apply_responsive()
+            self._update_header()
+            self._update_footer()
+            self._update_sidebar()
+            self._update_inspector()
+            if getattr(self, "_home_active", False):
+                self._render_home()
+            self._refresh_code_themes()
+
+        def _refresh_code_themes(self):
+            """主题切换后刷新已渲染代码块 / Markdown 的 code_theme。"""
+            code_theme = self._code_theme()
+            border = self._c("BORDER")
+            try:
+                from rich.markdown import Markdown
+                from rich.panel import Panel
+                from rich.syntax import Syntax
+                for widget in self.query("#chat-scroll Static"):
+                    if widget is getattr(self, "_stream_widget", None):
+                        continue
+                    r = getattr(widget, "content", None) or getattr(widget, "renderable", None)
+                    if isinstance(r, Markdown):
+                        widget.update(Markdown(str(getattr(r, "markup", "")),
+                                               code_theme=code_theme, hyperlinks=False))
+                    elif isinstance(r, Panel) and isinstance(r.renderable, Syntax):
+                        s = r.renderable
+                        widget.update(Panel(
+                            Syntax(s.code, s.lexer.name or "text", theme=code_theme,
+                                   line_numbers=True, word_wrap=True),
+                            title=r.title, border_style=border,
+                            box=ROUNDED, padding=(0, 1)))
+            except Exception:
+                pass
+
+        def action_cycle_theme(self):
+            """t（非输入聚焦）/ f5（输入框内）：obsidian → amber → paper 循环。"""
+            try:
+                i = THEME_ORDER.index(self.theme)
+            except ValueError:
+                i = 0
+            self.theme = THEME_ORDER[(i + 1) % len(THEME_ORDER)]
+
+        def _set_display(self, selector: str, visible: bool):
+            try:
+                self.query_one(selector).display = visible
+            except Exception:
+                pass
+
+        def _apply_responsive(self, width=None, height=None):
+            """Textual 7.4 CSS 不支持 @media，按窗口尺寸渐进降级（绝不拒绝小窗口）。
+
+            注意：on_resize 触发瞬间 self.size 可能还是旧值，必须支持传入目标尺寸，
+            且在 refresh 后再次以新 self.size 校准，否则启动 80 列隐藏的右栏会永久消失。
+            """
+            try:
+                w = int(width) if width else self.size.width
+                h = int(height) if height else self.size.height
+            except Exception:
+                return
+            if w <= 0 or h <= 0:
+                return
+            tiny = (h < 16 or w < 40)
+            l2 = not (tiny or h < 24)
+            self._set_display("#tui-header", not tiny)
+            self._set_display("#app-container", not tiny)
+            self._set_display("#input-rule-top", not tiny)
+            self._set_display("#status-line-2", l2)
+            dockable = (w >= 104) and not tiny
+            if tiny:
+                ins_vis = False
+            elif dockable:
+                ins_vis = bool(getattr(self, "_inspector_pref", True))
+            else:
+                ins_vis = bool(getattr(self, "_inspector_drawer", False))
+            try:
+                insp = self.query_one("#inspector")
+                if ins_vis and not dockable:
+                    insp.add_class("drawer")
+                else:
+                    insp.remove_class("drawer")
+                insp.display = ins_vis
+                insp.styles.display = "block" if ins_vis else "none"
+            except Exception:
+                self._set_display("#inspector", ins_vis)
+            try:
+                self.query_one("#status-bar").styles.height = 1 if not l2 else 2
+                self.query_one("#input-area").styles.height = 1 if tiny else 2
+            except Exception:
+                pass
+            single = w < 80
+            was_single = getattr(self, "_was_single", False)
+            if single and not was_single:
+                self.sidebar_visible = False   # 单栏态默认收起，f1 呼出抽屉
+            elif not single and was_single:
+                self.sidebar_visible = True
+            self._was_single = single
+            try:
+                sb = self.query_one("#sidebar")
+                if tiny:
+                    sb.styles.display = "none"
+                    sb.remove_class("drawer")
+                elif w < 80:
+                    if self.sidebar_visible:
+                        sb.add_class("drawer")
+                        sb.remove_class("hidden")
+                    else:
+                        sb.remove_class("drawer")
+                        sb.add_class("hidden")
+                else:
+                    sb.remove_class("drawer")
+                    if self.sidebar_visible:
+                        sb.remove_class("hidden")
+                        sb.add_class("visible")
+                    else:
+                        sb.remove_class("visible")
+                        sb.add_class("hidden")
+            except Exception:
+                pass
 
         def _disable_win_eol_wrap(self):
             """关掉 Windows 控制台的行尾自动换行，根治底行溢出导致的整屏上滚。
@@ -2019,19 +2268,21 @@ if TEXTUAL_AVAILABLE:
             # 等待阶段桥：cli 每轮请求、每次工具执行前后调它（见 _tui_stage）
             self.cli.tui_stage_callback = self._tui_stage
             self.set_interval(0.1, self._tick_stage)
+            self.set_interval(0.5, self._tick_inspector)
             self._init_vim_mode()
-            # 面板/Home 固定单件（此后只 update() 刷新，杜绝 remove_children/mount 竞态堵泵）
-            for pid in ("panel-sessions", "panel-files", "panel-engine", "panel-status"):
+            # 面板固定单件（此后只 update() 刷新，杜绝 remove_children/mount 竞态堵泵）
+            for pid in ("panel-sessions", "panel-files", "panel-engine"):
                 try:
                     self.query_one(f"#{pid}").mount(Static("", markup=False))
                 except Exception:
                     pass
+            self._apply_responsive()
             self._enter_home()
             self._update_header()
             self._update_footer()
+            self._update_inspector()
             self.query_one("#user-input").focus()
-            # 提示行默认不占位（iflow 输入区下方只有两条蓝线 + 两行状态），
-            # 只在斜杠补全时临时出现，见 _update_slash_suggest。
+            self.call_after_refresh(self._apply_responsive)
             # 首次运行：让用户花 3 秒定下 Diff 显示方式
             self.call_after_refresh(self._maybe_diff_setup)
 
@@ -2069,14 +2320,12 @@ if TEXTUAL_AVAILABLE:
         def _logo_rows(cls):
             return list(cls._LOGO_LINES)
 
-        @staticmethod
-        def _logo_grad(index: int, total: int) -> str:
-            """logo 行级渐变取色：顶部 mauve → 中 blue → 底 sky。
+        def _logo_grad(self, index: int, total: int) -> str:
+            """按当前主题的 LOGO_GRAD 四档文字色阶逐行取色（非渐变文字）。
 
-            按行位置在 LOGO_GRAD 上取色，保证同一个字母从上到下有颜色过渡。
-            用整数分档（而非浮点比例）避免出现相邻两行同色、渐变断层。
+            用整数分档避免出现相邻两行同色断层，主题切换后自动跟随。
             """
-            grad = _Theme.LOGO_GRAD
+            grad = self._c("LOGO_GRAD")
             if total <= 1:
                 return grad[0]
             # 把行数均分到色阶上：第 i 行 → floor(i * len(grad) / total)
@@ -2116,15 +2365,7 @@ if TEXTUAL_AVAILABLE:
                 pass
 
         def _enter_home(self):
-            """Home 屏：按 iflow CLI 0.5.19 的 ConPTY 实测行号逐行还原。
-
-            实测基准（120×45）：
-              R01 空 │ R02-R09 logo(63列) │ R10 空
-              R11-R19 信息框（宽 = 终端宽 × 95%，圆角，内 7 行）
-              R20-R22 空 │ R23 黄色目录提示 │ R24-R25 空
-              R26 问候 │ R27 空 │ R28 蓝线 │ R29 输入 │ R30 蓝线
-              R31 状态行1 │ R32 状态行2
-            """
+            """Home 屏：在中间栏内绘制字标与信息卡；三栏常显不隐藏侧栏。"""
             self._home_active = True
             try:
                 self.query_one("#chat-scroll").display = False
@@ -2135,11 +2376,8 @@ if TEXTUAL_AVAILABLE:
                 self.query_one("#main").remove_class("chat-mode")
             except Exception:
                 pass
-            try:
-                self.query_one("#sidebar").display = False
-            except Exception:
-                pass
             self._render_home()
+            self._update_sidebar()
             self._update_footer()
 
         # ── Home hero 手工排版（精确到列，复刻 iflow Ink 输出）──
@@ -2149,24 +2387,21 @@ if TEXTUAL_AVAILABLE:
         # 信息卡内各行的最长显示宽度（内容改动时同步更新）
         _CARD_MIN_WIDTH = 54
 
-        def _box_width(self) -> int:
-            """信息卡宽度 = 终端宽 × 62%，并限制在 [_CARD_MIN_WIDTH, 72] 列。
+        def _main_width(self) -> int:
+            """中栏可用显示宽度（三栏 27/1fr/29 → W−56，左右各 1 内边距）"""
+            w = getattr(self.size, "width", 120) or 120
+            if w >= 104:
+                return max(20, w - 58)
+            if w >= 80:
+                return max(20, w - 29)
+            return max(20, w - 2)
 
-            原为 95%（100 列终端 → 95 列卡），此时 20 列的 logo 只占 21%，
-            视觉上与卡片脱节、显得孤立。收到 62% 后 logo 占比升到 32%，
-            logo 与卡片读起来是同一个整体。
-            下限不能省：卡片内「快捷键与命令 /help … Alt+G」一行需要 51 列，
-            窄终端下若按比例收窄会把内容挤出边框（实测 49 列终端下整行消失）。
-            上限 72 列防止超宽屏上过度拉伸。
-            极窄终端（< 58 列）例外：宁可卡片略宽于屏幕，也不要内容被裁掉。
-            """
-            try:
-                w = self.size.width
-            except Exception:
-                w = 120
+        def _box_width(self) -> int:
+            """信息卡宽度按中栏可用宽度收敛，居中不越栏。"""
+            w = self._main_width()
             if w < 58:
-                return max(30, w - 4)
-            return max(self._CARD_MIN_WIDTH, min(72, int(w * 0.62)))
+                return max(30, w - 2)
+            return max(self._CARD_MIN_WIDTH, min(72, int(w * 0.78)))
 
         def _render_home(self):
             """重建 Home hero（居中 logo + 分组信息卡 + 目录提示 + 问候）"""
@@ -2178,9 +2413,16 @@ if TEXTUAL_AVAILABLE:
 
             W = self._box_width()
             inner = W - 2
-            term_w = max(40, getattr(self.size, 'width', 100) or 100)
-            # 窄终端（< 58 列）时精简文案，避免卡片比屏幕还宽
-            narrow = term_w < 58
+            term_w = max(28, self._main_width())
+            # 高度不足或窄栏时精简文案，避免卡片被裁
+            narrow = term_w < 58 or (getattr(self.size, "height", 34) or 34) < 24
+            if (getattr(self.size, "height", 34) or 34) < 24:
+                t = Text()
+                t.append(" ◆ Lix CLI ", style=self._c("WELCOME_ACCENT"))
+                t.append(f" v{VERSION}  │  /help 查看命令\n", style=self._c("TEXT_DIM"))
+                t.append(" 输入消息或@文件路径，开始对话", style=self._c("TEXT_MUTED"))
+                hero.update(t)
+                return
 
             def cjk_ljust(s: str, width: int) -> str:
                 """按显示宽度左对齐（中文占 2 列）"""
@@ -2216,11 +2458,11 @@ if TEXTUAL_AVAILABLE:
             # ── 信息卡：圆角框 + 分组标签 + 图标 ──
             def card_top():
                 t.append(" " * card_pad)
-                t.append("╭" + "─" * inner + "╮\n", style=_Theme.BORDER)
+                t.append("╭" + "─" * inner + "╮\n", style=self._c("BORDER"))
 
             def card_bottom():
                 t.append(" " * card_pad)
-                t.append("╰" + "─" * inner + "╯\n", style=_Theme.BORDER)
+                t.append("╰" + "─" * inner + "╯\n", style=self._c("BORDER"))
 
             card_top()
 
@@ -2230,7 +2472,7 @@ if TEXTUAL_AVAILABLE:
                 超出卡片内宽时截断，保证边框永远闭合（内容改动不会撑破布局）。
                 """
                 t.append(" " * card_pad)
-                t.append("│", style=_Theme.BORDER)
+                t.append("│", style=self._c("BORDER"))
                 used = 0
                 for seg_text, seg_style in segments:
                     sw = _w(seg_text)
@@ -2242,15 +2484,15 @@ if TEXTUAL_AVAILABLE:
                         break
                     t.append(seg_text, style=seg_style)
                     used += sw
-                t.append(" " * max(0, inner - used), style=_Theme.BORDER)
-                t.append("│\n", style=_Theme.BORDER)
+                t.append(" " * max(0, inner - used), style=self._c("BORDER"))
+                t.append("│\n", style=self._c("BORDER"))
 
             # 卡片内留白
             box_line([], 0)
 
             # 分组 1：版本
-            g1 = [("  * ", _Theme.ICON), ("Lix CLI", f"bold {_Theme.TEXT}"),
-                  ("  v", _Theme.TEXT_DIM), (VERSION, _Theme.STATUS)]
+            g1 = [("  * ", self._c("ICON")), ("Lix CLI", self._c("TEXT")),
+                  ("  v", self._c("TEXT_DIM")), (VERSION, self._c("STATUS"))]
             box_line(g1, sum(_w(s) for s, _ in g1))
 
             box_line([], 0)
@@ -2258,30 +2500,29 @@ if TEXTUAL_AVAILABLE:
             # 分组 2：帮助 / 快捷键（命令用紫、快捷键用青，与正文区分）
             # 窄终端降级：省掉说明文字，只留命令与快捷键
             if narrow:
-                g2 = [("  ? ", _Theme.ICON), ("/help", f"bold {_Theme.CMD}"),
-                      ("  命令与快捷键", _Theme.TEXT_DIM),
-                      ("   Alt+G", f"bold {_Theme.STATUS}")]
+                g2 = [("  * ", self._c("ICON")), ("F9", self._c("CMD")),
+                      ("  快捷键速查", self._c("TEXT_DIM")),
+                      ("  Alt+T 换主题", self._c("STATUS"))]
             else:
-                g2 = [("  ? ", _Theme.ICON), ("快捷键与命令", f"bold {_Theme.TEXT}"),
-                      ("  /help", f"bold {_Theme.CMD}"),
-                      ("  查看全部命令与技巧", _Theme.TEXT_DIM),
-                      ("   Alt+G", f"bold {_Theme.STATUS}")]
+                g2 = [("  * ", self._c("ICON")), ("F9 / Ctrl+G", self._c("CMD")),
+                      ("  快捷键速查", self._c("TEXT")),
+                      ("  Alt+T 换主题  Ctrl+P 命令面板", self._c("TEXT_DIM"))]
             box_line(g2, sum(_w(s) for s, _ in g2))
 
             box_line([], 0)
 
             # 分组 3：社区（窄终端省掉路径前缀）
             if narrow:
-                g3 = [("  > ", _Theme.ICON), ("gitee.com/shuiyu1123", _Theme.LINK)]
+                g3 = [("  > ", self._c("ICON")), ("gitee.com/shuiyu1123", self._c("LINK"))]
             else:
-                g3 = [("  > ", _Theme.ICON), ("开发者社区", _Theme.TEXT),
-                      ("  gitee.com/shuiyu1123/lix-cli", _Theme.LINK)]
+                g3 = [("  > ", self._c("ICON")), ("开发者社区", self._c("TEXT")),
+                      ("  gitee.com/shuiyu1123/lix-cli", self._c("LINK"))]
             box_line(g3, sum(_w(s) for s, _ in g3))
 
             box_line([], 0)
 
             # 分组 4：轮转提示
-            g4 = [("  - ", _Theme.ICON), (self._home_tip(), _Theme.TEXT_DIM)]
+            g4 = [("  - ", self._c("ICON")), (self._home_tip(), self._c("TEXT_DIM"))]
             box_line(g4, sum(_w(s) for s, _ in g4))
 
             # 卡片底部留白
@@ -2310,7 +2551,7 @@ if TEXTUAL_AVAILABLE:
                 parts = str(cwd).replace("\\", "/").split("/")
                 cwd = "…/" + "/".join(parts[-2:])
             warn = " * 您正在 {} 中运行 Lix CLI。建议在特定的项目里运行。".format(cwd)
-            t.append(cjk_ljust(warn, max(10, self.size.width - 1)) + "\n", style=_Theme.WARNING)
+            t.append(cjk_ljust(warn, max(10, self.size.width - 1)) + "\n", style=self._c("WARNING"))
 
             t.append("\n\n")
 
@@ -2318,7 +2559,7 @@ if TEXTUAL_AVAILABLE:
             greet = "Hi～今天想做点什么？"
             greet_pad = card_pad + 2
             t.append(" " * greet_pad)
-            t.append(greet, style=f"bold {_Theme.WELCOME_ACCENT}")
+            t.append(greet, style=self._c("WELCOME_ACCENT"))
             t.append("\n")
 
             # 末尾不再补换行：分隔线由 composer 的 Rule 接在 R28
@@ -2356,8 +2597,19 @@ if TEXTUAL_AVAILABLE:
                 pass
 
         def on_resize(self, event):
+            esz = getattr(event, "size", None)
+            ew, eh = (getattr(esz, "width", 0), getattr(esz, "height", 0)) if esz else (0, 0)
+            self._apply_responsive(ew or None, eh or None)
+            self.call_after_refresh(self._refresh_on_resize)
+
+        def _refresh_on_resize(self):
+            self._apply_responsive()   # 以刷新后的 self.size 再校准一次（防首帧 80 列缓存）
             if getattr(self, "_home_active", False):
-                self.call_after_refresh(self._render_home)
+                self._render_home()
+            self._update_header()
+            self._update_footer()
+            self._update_sidebar()
+            self._update_inspector()
 
         def _exit_home(self):
             """首条消息后切入会话屏（保持 iflow 单列布局：输入区沉底）"""
@@ -2434,40 +2686,58 @@ if TEXTUAL_AVAILABLE:
             for text, cls in lines:
                 scroll.mount(Static(text, classes=cls))
 
-        # ── 侧栏更新 ──
+        # ── 侧栏更新（左栏三组：会话 / 工作区 / Agent 树）──
+
+        SIDE_W = 24      # 27 − 1 边框 − 左右各 1 内边距
+        INSP_W = 26      # 29 − 1 边框 − 左右各 1 内边距
+
+        @staticmethod
+        def _section_title(title: str, count: str, width: int) -> str:
+            right = (f" {count}") if count else ""
+            return title + " " * max(1, width - _w(title) - _w(right)) + right
+
+        def _layout_limits(self):
+            h = getattr(self.size, "height", 34) or 34
+            return (4, 6, 3) if h < 24 else (8, 18, 5)
 
         def _update_sidebar(self):
-            """按当前标签页更新侧栏内容"""
-            self._update_file_tree()
+            """按真实数据源刷新左栏三组，绝不编造 agent 计数或假状态。"""
             self._update_session_list()
+            self._update_file_tree()
             from rich.text import Text
 
-            # ── 引擎面板 ──
             t = Text()
-            t.append("  引擎 \n", style=f"bold {_Theme.TEXT_MUTED}")
+            engines = self.bridge.engines()
             current = self.bridge.current_engine()
-            for name in self.bridge.engines():
-                if name == current:
-                    t.append(f"  ▸ {name}\n", style=f"bold {_Theme.SUCCESS}")
-                else:
-                    t.append(f"    {name}\n", style=_Theme.TEXT_MUTED)
-            t.append("  工具\n", style=f"bold {_Theme.TEXT_MUTED}")
-            for tool in self.bridge.tools()[:12]:
-                t.append(f"  • {tool.get('name', '?')}\n", style=_Theme.TEXT_MUTED)
+            t.append(self._section_title("Agent 树", str(len(engines)), self.SIDE_W) + "\n",
+                     style=self._c("LABEL"))
+            for name in engines:
+                active = (name == current)
+                t.append("● " if active else "○ ",
+                         style=self._c("ACCENT") if active else self._c("FAINT"))
+                t.append(_pad_to(name, 13),
+                         style=self._c("TEXT") if active else self._c("TEXT_MUTED"))
+                t.append("运行中" if active else "空闲",
+                         style=self._c("SUCCESS") if active else self._c("TEXT_MUTED"))
+                t.append("\n")
+            # 仅当真实存在 agent_manager 且有子代理定义时追加 ↳ 行
+            mgr = getattr(self.cli, "agent_manager", None)
+            if mgr is not None:
+                try:
+                    subagents = [getattr(a, "name", "") for a in mgr.list()]
+                except Exception:
+                    subagents = []
+                for name in subagents[:6]:
+                    if name:
+                        t.append(f"↳ {_clip(name, self.SIDE_W - 2)}\n",
+                                 style=self._c("TEXT_MUTED"))
+            # 工具子节仅在 body ≥24 行时附在 Agent 树下方
+            if (getattr(self.size, "height", 34) or 34) - 6 >= 24:
+                t.append("工具\n", style=self._c("LABEL"))
+                for tool in self.bridge.tools()[:12]:
+                    t.append(f"· {_clip(tool.get('name', '?'), self.SIDE_W - 2)}\n",
+                             style=self._c("TEXT_MUTED"))
             self._fill(self.query_one("#panel-engine"), t)
-
-            # ── 状态面板 ──
-            s = Text()
-            s.append("  状态 \n", style=f"bold {_Theme.TEXT_MUTED}")
-            s.append(f"  对话: {len(self.bridge.history())} 条\n", style=_Theme.TEXT_MUTED)
-            s.append(f"  工具: {len(self.bridge.tools())} 个\n", style=_Theme.TEXT_MUTED)
-            s.append(f"  引擎: {len(self.bridge.engines())} 个\n", style=_Theme.TEXT_MUTED)
-            if self.bridge.plan_mode():
-                s.append("  模式: 📋 PLAN\n", style=f"bold {_Theme.WARNING}")
-            else:
-                s.append("  模式: 普通\n", style=_Theme.TEXT_MUTED)
-            self._fill(self.query_one("#panel-status"), s)
-
             self._sync_tab_highlight()
 
         # ── 文件树 ──
@@ -2499,13 +2769,19 @@ if TEXTUAL_AVAILABLE:
 
         def _update_file_tree(self):
             from rich.text import Text
+            _, file_max, _ = self._layout_limits()
+            items = self._build_file_tree(self.bridge.cwd())
             t = Text()
-            t.append("  文件 \n", style=f"bold {_Theme.TEXT_MUTED}")
+            t.append(self._section_title("工作区", str(len(items)), self.SIDE_W) + "\n",
+                     style=self._c("LABEL"))
             root = self.bridge.cwd()
-            t.append(f"  {os.path.basename(root)}\n", style=f"bold {_Theme.ACCENT}")
-            for name, is_dir in self._build_file_tree(root):
-                label = f"{name}/" if is_dir else name
-                t.append(f"  {label}\n", style=_Theme.TEXT_MUTED)
+            t.append("· " + _clip(os.path.basename(root) or root, self.SIDE_W - 2) + "\n",
+                     style=self._c("ACCENT2"))
+            for name, is_dir in items[:file_max]:
+                label = "· " + name + ("/" if is_dir else "")
+                t.append(_clip(label, self.SIDE_W) + "\n", style=self._c("TEXT_MUTED"))
+            if len(items) > file_max:
+                t.append("  …\n", style=self._c("TEXT_MUTED"))
             self._fill(self.query_one("#panel-files"), t)
 
         # ── 会话列表 ──
@@ -2530,18 +2806,447 @@ if TEXTUAL_AVAILABLE:
 
         def _update_session_list(self):
             from rich.text import Text
+            sess_max, _, _ = self._layout_limits()
+            all_sessions = self.bridge.sessions()
             t = Text()
-            t.append("  会话 \n", style=f"bold {_Theme.TEXT_MUTED}")
-            sessions = self.bridge.sessions()[:8]
+            t.append(self._section_title("会话", str(len(all_sessions)), self.SIDE_W) + "\n",
+                     style=self._c("LABEL"))
+            sessions = all_sessions[:sess_max]
             if not sessions:
-                t.append("  (无历史会话)", style=_Theme.TEXT_DIM)
+                t.append("  (无历史会话)", style=self._c("TEXT_MUTED"))
                 self._fill(self.query_one("#panel-sessions"), t)
                 return
-            for i, s in enumerate(sessions, 1):
-                title = (s.title or s.id)[:22]
-                rel = self._format_rel_time(s.updated_at)
-                t.append(f"  {i}. {title}  {rel}\n", style=_Theme.TEXT_MUTED)
+            cur_id = getattr(getattr(self.cli, "current_session", None), "id", None)
+            for idx, s in enumerate(sessions):
+                sid = getattr(s, "id", None)
+                active = ((cur_id is not None and sid == cur_id)
+                          or (cur_id is None and idx == 0 and bool(self.bridge.history())))
+                rel = self._format_rel_time(getattr(s, "updated_at", "")) or ""
+                title = str(getattr(s, "title", None) or sid or "")
+                avail = max(4, self.SIDE_W - 3 - _w(rel) - 1)
+                t.append("● " if active else "○ ",
+                         style=self._c("ACCENT") if active else self._c("FAINT"))
+                t.append(_pad_to(title, avail),
+                         style=self._c("TEXT") if active else self._c("TEXT_MUTED"))
+                if rel:
+                    t.append(" " + rel, style=self._c("TEXT_MUTED"))
+                t.append("\n")
             self._fill(self.query_one("#panel-sessions"), t)
+
+        # ── 右栏四组（上下文 / 吞吐 / 计划 / 本轮）──
+        # 严禁编造假数字：无真实采样器时吞吐固定「— / 暂无采样」；
+        # 计划只认 bridge.current_plan()；本轮只列可取得的 5 项。
+
+        @staticmethod
+        def _parse_plan(plan: str):
+            """解析真实计划文本为 (字形, 文案, 语义色名)；状态不明统一 ·。"""
+            rows = []
+            for raw in str(plan).splitlines():
+                s = raw.strip()
+                if not s:
+                    continue
+                m = re.match(r"^[-*]\s+\[([ xX])\]\s+(.+)$", s)
+                if m:
+                    done = m.group(1).lower() == "x"
+                    rows.append(("✓" if done else "○", m.group(2),
+                                 "SUCCESS" if done else "TEXT_MUTED"))
+                    continue
+                m = re.match(r"^[>→]\s+(.+)$", s)
+                if m:
+                    rows.append(("▸", m.group(1), "WARNING"))
+                    continue
+                s = re.sub(r"^(?:\d+[.)]|[-*•])\s*", "", s)
+                if s:
+                    rows.append(("·", s, "TEXT_MUTED"))
+            return rows
+
+        def _tick_inspector(self):
+            """0.5s 定时器：刷新右栏真实数据，并在生成中采集真实瞬时 tok/s 序列画折线图。"""
+            try:
+                if not self.is_mounted:
+                    return
+                eng = getattr(self.cli, "current_engine", None)
+                snap = eng.speed_snapshot() if (eng is not None and hasattr(eng, "speed_snapshot")) else None
+                if self.is_generating and snap:
+                    if not self._tps_turn_active:
+                        self._tps_hist = []
+                        self._tps_turn_active = True
+                    val = float(snap.get("tps_now") or 0.0)
+                    if val > 0:
+                        self._tps_hist.append(val)
+                        self._tps_hist = self._tps_hist[-160:]
+                else:
+                    self._tps_turn_active = False
+                # 仅在右栏可见时刷新，减少不可见时无意义重排
+                if self.query_one("#inspector").display:
+                    self._update_inspector()
+            except Exception:
+                pass
+
+        @staticmethod
+        def _nice_top(hi):
+            """把 Y 轴上限取整到好看的刻度，从 0 起算不虚报曲线高度。"""
+            import math
+            if hi <= 10:
+                return 10.0
+            exp = 10 ** math.floor(math.log10(hi))
+            for m in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0):
+                if m * exp >= hi:
+                    return float(m * exp)
+            return float(10 * exp)
+
+        @staticmethod
+        def _fmt_axis(v):
+            v = int(round(v))
+            if v >= 10000:
+                return f"{v / 1000:.1f}k"
+            return str(v)
+
+        def _line_chart_rows(self, vals, width, rows):
+            """纯制表符实线折线图（只用边中点接口字符 ─ │ ╭ ╮ ╰ ╯，跨格零缝隙不断线）。
+            不用 Braille 盲文点（字体里每个点自带间距，看起来像散点）。
+            最新采样锚定右边缘，向左按时间展开；Y 轴从 0 起算不虚报高度。
+            返回 list[(axis_prefix, body_str)]，长度恰好为 rows。
+            """
+            width = max(12, int(width))
+            rows = max(2, int(rows))
+            top_val = self._nice_top(max(vals) if vals else 100.0)
+            lw = max(4, len(self._fmt_axis(top_val)) + 1)
+            pw = max(6, width - lw)
+            out_rows = []
+
+            if vals:
+                n = len(vals)
+                top_f = max(1.0, float(top_val))
+                if n == 1:
+                    xs = [float(pw - 1)]
+                else:
+                    # 采样间隔固定（最多 3 列/点，整体窗口约 24 个采样），右侧最新
+                    dx = min(3.0, (pw - 1) / max(1, n - 1)) if n < 6 else (pw - 1) / 24.0
+                    dx = max(1.0, dx)
+                    xs = [(pw - 1) - (n - 1 - i) * dx for i in range(n)]
+
+                def y_of(v):
+                    ratio = min(1.0, max(0.0, float(v) / top_f))
+                    return (1.0 - ratio) * (rows - 1)
+
+                r_list = []
+                for x in range(pw):
+                    if x <= xs[0]:
+                        yv = y_of(vals[0])
+                    elif x >= xs[-1]:
+                        yv = y_of(vals[-1])
+                    else:
+                        yv = y_of(vals[-1])
+                        for i in range(n - 1):
+                            if xs[i] <= x <= xs[i + 1]:
+                                span = xs[i + 1] - xs[i]
+                                t = (x - xs[i]) / span if span > 1e-6 else 0.0
+                                yv = y_of(vals[i]) + (y_of(vals[i + 1]) - y_of(vals[i])) * t
+                                break
+                    r_list.append(max(0, min(rows - 1, int(round(yv)))))
+
+                # 每个格子只记录边中点方向的连接臂：E=0, S=90, W=180, N=270
+                arms = [[set() for _ in range(pw)] for _ in range(rows)]
+                for x in range(pw):
+                    ya = r_list[x - 1] if x > 0 else r_list[0]
+                    yb = r_list[x]
+                    lo, hi = min(ya, yb), max(ya, yb)
+                    for y in range(lo, hi + 1):
+                        cell_arms = arms[y][x]
+                        if y == ya:
+                            cell_arms.add(180)
+                        if y == yb:
+                            cell_arms.add(0)
+                        if y > lo:
+                            cell_arms.add(270)
+                        if y < hi:
+                            cell_arms.add(90)
+
+                char_map = {
+                    (0,): "╶", (90,): "╷", (180,): "╴", (270,): "╵",
+                    (0, 90): "╭", (90, 180): "╮", (180, 270): "╯", (0, 270): "╰",
+                    (0, 180): "─", (90, 270): "│",
+                }
+                for y in range(rows):
+                    body = "".join(char_map.get(tuple(sorted(arms[y][x])), " ") for x in range(pw))
+                    if y == 0:
+                        pre = f"{self._fmt_axis(top_val):>{lw - 1}}┤"
+                    elif y == rows - 1:
+                        pre = f"{'0':>{lw - 1}}└"
+                    else:
+                        pre = " " * (lw - 1) + "│"
+                    out_rows.append((pre, body))
+            else:
+                for y in range(rows):
+                    if y == 0:
+                        pre = f"{self._fmt_axis(top_val):>{lw - 1}}┤"
+                    elif y == rows - 1:
+                        pre = f"{'0':>{lw - 1}}└"
+                    else:
+                        pre = " " * (lw - 1) + "│"
+                    out_rows.append((pre, " " * pw))
+            return out_rows
+
+        def _line_chart_text(self, vals, width, rows, hint):
+            from rich.text import Text
+            t = Text()
+            lines = self._line_chart_rows(vals, width, rows)
+            for idx, (pre, body) in enumerate(lines):
+                t.append(pre, style=self._c("TEXT_MUTED"))
+                if not vals and idx == (rows - 1) // 2:
+                    pad_left = max(0, (width - len(pre) - _w(hint)) // 2)
+                    t.append(" " * pad_left + _clip(hint, width - len(pre)), style=self._c("TEXT_MUTED"))
+                else:
+                    t.append(body, style=self._c("ACCENT") if vals else self._c("FAINT"))
+                t.append("\n")
+            return t
+
+        def _update_inspector(self):
+            from rich.text import Text
+            W = self.INSP_W
+            try:
+                h = self.size.height or 34
+            except Exception:
+                h = 34
+            plan_cap = 2 if h >= 38 else (1 if h >= 32 else 0)
+            chart_rows = 6 if h >= 38 else (4 if h >= 33 else (3 if h >= 27 else 2))
+
+            # 1) 上下文（3 行）：已用百分比 + 进度条 + used / limit
+            e = getattr(self.cli, 'current_engine', None)
+            used = getattr(e, 'last_prompt_tokens', None) if e else None
+            win = None
+            if e and hasattr(e, 'context_window'):
+                try:
+                    win = e.context_window()
+                except Exception:
+                    win = None
+            t = Text()
+            if isinstance(used, (int, float)) and isinstance(win, (int, float)) and win > 0:
+                ratio = min(1.0, max(0.0, used / win))
+                filled = int(round(ratio * W))
+                t.append("上下文", style=self._c("LABEL"))
+                t.append(f"{ratio*100:.1f}% 已用\n", style=self._c("ACCENT"))
+                t.append("█" * filled, style=self._c("ACCENT"))
+                t.append("░" * (W - filled) + "\n", style=self._c("FAINT"))
+                t.append(f"{int(used):,} / {int(win):,}", style=self._c("TEXT_MUTED"))
+            elif isinstance(used, (int, float)):
+                t.append("上下文\n", style=self._c("LABEL"))
+                t.append(f"{int(used):,} tokens\n上限未知", style=self._c("TEXT_MUTED"))
+            else:
+                t.append("上下文\n", style=self._c("LABEL"))
+                t.append(self._context_left_text().strip() + "\n尚未调用模型", style=self._c("TEXT_MUTED"))
+            self._safe_fill_insp("#insp-context", t)
+
+            # 2) 吞吐：真实 speed_snapshot() + Braille 多行折线图（0.5s 采样 tps_now）
+            t = Text()
+            t.append("吞吐", style=self._c("LABEL"))
+            snap = None
+            try:
+                snap = e.speed_snapshot() if (e is not None and hasattr(e, "speed_snapshot")) else None
+            except Exception:
+                snap = None
+            hist = list(getattr(self, "_tps_hist", None) or [])
+            mark = ""
+            if hist and snap and snap.get("tps_avg"):
+                mark = "" if snap.get("exact") else "≈"
+                rate = (f"{mark}{snap['tps_now']:.0f} 实时" if (snap.get("generating") and snap.get("tps_now"))
+                        else f"{mark}{snap['tps_avg']:.0f} tok/s")
+                t.append(f"  {rate}\n", style=self._c("SUCCESS"))
+            else:
+                t.append("\n", style=self._c("TEXT_MUTED"))
+            t.append_text(self._line_chart_text(hist, W, chart_rows, "发送消息后绘制"))
+            if hist and snap and snap.get("tps_avg"):
+                line3 = f"{mark}{snap.get('tokens', 0):,} tok · {snap['elapsed']:.1f}s"
+                if snap.get("ttft") is not None and _w(line3) + _w(f" · 首字{snap['ttft']:.2f}s") <= W:
+                    line3 += f" · 首字{snap['ttft']:.2f}s"
+                t.append(_clip(line3, W), style=self._c("TEXT_MUTED"))
+            else:
+                t.append(_clip("暂无采样 · 0.5s 实时测速", W), style=self._c("TEXT_MUTED"))
+            self._safe_fill_insp("#insp-throughput", t)
+
+            # 3) 计划：唯一来源 bridge.current_plan()
+            plan = self.bridge.current_plan() or ""
+            rows = self._parse_plan(plan)
+            t = Text()
+            if not rows:
+                t.append("计划  ", style=self._c("LABEL"))
+                t.append(_clip("暂无计划" if self.bridge.plan_mode() else "未开启 · Ctrl+O", W - 7),
+                         style=self._c("TEXT_MUTED"))
+            elif plan_cap == 0:
+                mark, text, style_name = rows[0]
+                t.append("计划 ", style=self._c("LABEL"))
+                t.append(_clip(f"{mark} {text}", W - 6), style=self._c(style_name))
+            else:
+                t.append("计划\n", style=self._c("LABEL"))
+                for mark, text, style_name in rows[:plan_cap]:
+                    t.append(f"{mark} {_clip(text, W - 2)}\n", style=self._c(style_name))
+            self._safe_fill_insp("#insp-plan", t)
+
+            # 4) 本轮（2 行）：模型 + 状态/消息/工具
+            eobj = getattr(self.cli, 'current_engine', None)
+            try:
+                model = (eobj.current_model_name() if eobj else '') or ''
+            except Exception:
+                model = ''
+            status = ((self._stage_text or "生成中") if self.is_generating else "就绪")
+            t = Text()
+            t.append("本轮  ", style=self._c("LABEL"))
+            t.append(_clip(model or "—", W - 7) + "\n", style=self._c("TEXT"))
+            meta = f"{status} · 消息{len(self.bridge.history())} · 工具{len(self.bridge.tools())}"
+            t.append(_clip(meta, W), style=self._c("TEXT_MUTED"))
+            self._safe_fill_insp("#insp-round", t)
+
+            # 5) 常显快捷键速查（底部关键卡，绝不裁掉）
+            t = Text()
+            t.append("快捷键速查", style=self._c("LABEL"))
+            t.append("  F9 详情\n", style=self._c("ACCENT2"))
+            quick = [
+                ("Alt+T", "换主题"),
+                ("Ctrl+P", "命令面板"),
+                ("F2", "换模型"),
+                ("Shift+Tab", "换模式"),
+                ("Ctrl+T", "思考挡位"),
+                ("F6", "开关右栏"),
+                ("Esc", "取消/关闭"),
+            ]
+            if h < 28:
+                quick = [("Alt+T", "换主题"), ("F9", "全部快捷键")]
+            elif h < 32:
+                quick = [("Alt+T", "换主题"), ("Ctrl+P", "命令面板"), ("F2", "换模型"), ("F9", "全部快捷键")]
+            for idx, (k, desc) in enumerate(quick):
+                t.append(_pad_to(k, 11), style=self._c("ACCENT2"))
+                t.append(desc + ("\n" if idx < len(quick) - 1 else ""), style=self._c("TEXT"))
+            self._safe_fill_insp("#insp-keys", t)
+
+        def _safe_fill_insp(self, selector, text_obj):
+            try:
+                self._fill(self.query_one(selector), text_obj)
+            except Exception:
+                pass
+
+        # ── 右栏开关与快捷键速查浮层 ──
+
+        def action_toggle_inspector(self):
+            """F6：右栏开关。W>=104 切换停靠列；80<=W<104 切换右侧浮层抽屉。"""
+            try:
+                w = self.size.width or 120
+            except Exception:
+                w = 120
+            if w >= 104:
+                self._inspector_pref = not getattr(self, "_inspector_pref", True)
+                self._inspector_drawer = False
+            else:
+                self._inspector_drawer = not getattr(self, "_inspector_drawer", False)
+                self._inspector_pref = True
+            self._apply_responsive()
+            if self.query_one("#inspector").display:
+                self._update_inspector()
+
+        def action_show_keys(self):
+            """F9 / Ctrl+G / ?（非输入框）/ /keys：开关快捷键速查浮层。"""
+            try:
+                ov = self.query_one("#keys-overlay")
+            except Exception:
+                return
+            is_open = bool(ov.display)
+            if is_open:
+                ov.display = False
+                ov.styles.display = "none"
+                try:
+                    self._user_input().focus()
+                except Exception:
+                    pass
+                return
+            try:
+                pal = self.query_one(CommandPalette)
+                if pal.is_open():
+                    pal.close(None)
+            except Exception:
+                pass
+            self._render_keys_overlay()
+            ov.can_focus = True
+            ov.display = True
+            ov.styles.display = "block"
+            ov.focus()
+
+        def _render_keys_overlay(self):
+            from rich.text import Text
+            from rich.cells import cell_len
+
+            def cpad(s: str, n: int) -> str:
+                out, acc = [], 0
+                for ch in s:
+                    cw = cell_len(ch)
+                    if acc + cw > n:
+                        break
+                    out.append(ch)
+                    acc += cw
+                return "".join(out) + " " * max(0, n - acc)
+
+            try:
+                w = self.size.width or 120
+                h = self.size.height or 34
+            except Exception:
+                w, h = 120, 34
+            narrow = w < 100 or h < 28
+            t = Text()
+            t.append(" Lix CLI 快捷键速查\n", style=self._c("ACCENT"))
+            t.append(" 关闭: Esc / Enter / Space / F9 / Ctrl+G\n\n", style=self._c("TEXT_MUTED"))
+            t.append(" 为什么按 t 会打出字母? 光标在输入框里时，字母键优先打字。\n", style=self._c("WARNING"))
+            t.append(" 下面带 Ctrl / Alt / F 的组合键，在输入框里直接生效，不用切焦点:\n\n", style=self._c("TEXT_DIM"))
+
+            left = [
+                ("F9 / Ctrl+G", "打开/关闭本教程"),
+                ("Alt+T / F5", "换主题(深色/琥珀/纸白)"),
+                ("Ctrl+P", "命令面板(搜所有功能)"),
+                ("F2", "切换模型"),
+                ("F1 / F6", "开关左栏 / 右栏"),
+                ("Shift+Tab", "换模式(智能/YOLO/计划)"),
+                ("Ctrl+T", "切换思考挡位"),
+                ("Ctrl+O", "计划模式开关"),
+                ("Ctrl+N / Ctrl+L", "新对话 / 清屏"),
+                ("F3 / F4", "历史输入 / 折叠工具"),
+                ("Enter / Shift+Enter", "发送 / 换行"),
+                ("Esc", "取消当前生成"),
+            ]
+            right = [
+                ("/ 或 @", "命令候选 / 引用文件"),
+                ("Tab", "补全候选，不执行"),
+                ("Ctrl+Space", "输入框与聊天区切换焦点"),
+                ("t (聊天区聚焦)", "换主题"),
+                ("j / k (聊天区)", "上下滚动"),
+                ("Ctrl+F / Ctrl+B", "翻页下 / 翻页上"),
+                ("i (聊天区)", "回到输入框"),
+                ("Ctrl+X", "前缀: n新会话 c压缩"),
+                ("", "x导出 q退出 ?帮助"),
+                ("/help", "列出全部斜杠命令"),
+                ("/keys", "斜杠命令打开本教程"),
+                ("", ""),
+            ]
+            if not narrow:
+                for (lk, ld), (rk, rd) in zip(left, right):
+                    row = Text()
+                    row.append("  " + cpad(lk, 20), style=self._c("ACCENT2"))
+                    row.append(cpad(ld, 28), style=self._c("TEXT"))
+                    row.append("  ")
+                    if rk or rd:
+                        row.append(cpad(rk, 20), style=self._c("ACCENT2"))
+                        row.append(rd, style=self._c("TEXT"))
+                    row.append("\n")
+                    t.append_text(row)
+            else:
+                for k, d in left[:9]:
+                    t.append("  " + cpad(k, 18), style=self._c("ACCENT2"))
+                    t.append(_clip(d, max(10, min(30, w - 30))) + "\n", style=self._c("TEXT"))
+                t.append("\n  窗口拉宽(>=100列)可看两栏完整教程", style=self._c("TEXT_MUTED"))
+
+            try:
+                card = self.query_one("#keys-card", Static)
+                card.update(t)
+                card.styles.width = min(98, max(40, w - 8))
+            except Exception:
+                pass
 
         # ── 标签页切换 ──
 
@@ -2585,25 +3290,40 @@ if TEXTUAL_AVAILABLE:
             self._switch_sidebar_tab("status")
 
         def _update_header(self):
-            """更新顶栏：品牌 | 工作区 | 模型 [PLAN]"""
-            hdr = self.query_one("#tui-header", expect_type=Static)
+            """顶栏 1 行：◆ Lix CLI │ 工作区 │ 引擎 [PLAN] …… 主题名 时间"""
+            try:
+                hdr = self.query_one("#tui-header", expect_type=Static)
+            except Exception:
+                return
+            from rich.text import Text
+            from datetime import datetime
+
             engine = self.bridge.current_engine()
             plan_tag = " [PLAN]" if self.bridge.plan_mode() else ""
-            workspace = os.path.basename(self.bridge.cwd())
-            hdr.update(
-                f" ◆ Lix CLI v9.4.1 │ {workspace} │ {engine}{plan_tag}"
-            )
+            workspace = os.path.basename(self.bridge.cwd()) or self.bridge.cwd()
+            left_raw = f"Lix CLI │ {workspace} │ {engine}{plan_tag}"
+            # 顶栏 padding 0 1（2 列）+ "◆ "（2 列），故内容预算 = W − 4
+            avail = max(24, (self.size.width or 120) - 4)
+            theme_cn = {"obsidian": "深色", "amber": "琥珀", "paper": "纸白"}.get(self.theme, self.theme)
+            right = f"主题·{theme_cn}  {datetime.now():%H:%M}"
+            left = _clip(left_raw, max(12, avail - _w(right) - 2))
+            pad = " " * max(1, avail - _w(left) - _w(right))
+
+            t = Text()
+            t.append("◆ ", style=self._c("ACCENT"))
+            t.append(left, style=self._c("TEXT_DIM"))
+            t.append(pad + right, style=self._c("TEXT_MUTED"))
+            hdr.update(t)
 
         def _update_status(self, text: str):
             self._footer_left = text
             self._update_footer()
 
         def _update_footer(self):
-            """状态栏两行：
+            """状态栏两行（H<24 时 L2 信息并入 L1）：
                 L1: <模型> · <上下文剩余> · <模式>
-                L2: cwd: <路径> · <思考挡位>
-            配色语义：模型=青（状态）、上下文=灰、模式=蓝（交互态）、
-                      思考挡位=紫（可切换）、cwd 标签=灰、路径=正文。"""
+                L2: cwd <路径> · <思考挡位> · t 主题 · f5 输入框内换主题
+            """
             try:
                 l1 = self.query_one("#status-line-1", expect_type=Static)
                 l2 = self.query_one("#status-line-2", expect_type=Static)
@@ -2618,14 +3338,27 @@ if TEXTUAL_AVAILABLE:
             except Exception:
                 model = engine
             ctx = self._context_left_text()
+            try:
+                w = self.size.width or 120
+            except Exception:
+                w = 120
+            compact = w < 104
 
-            # ── L1 ──
+            # ── L1：两栏时把上下文进度迁入（§4 信息迁移）──
             t1 = Text()
-            t1.append(model, style=f"bold {_Theme.STATUS}")
+            t1.append(model, style=self._c("STATUS"))
             if ctx:
-                t1.append("  " + ctx.strip(), style=_Theme.TEXT_DIM)
-            t1.append("  ·  ", style=_Theme.BORDER)
-            t1.append(self._mode_name(), style=_Theme.ACCENT)
+                t1.append("  " + ctx.strip(), style=self._c("TEXT_DIM"))
+            if compact:
+                tok = self._token_str()
+                if tok:
+                    t1.append(_clip(tok, max(0, w - 24)), style=self._c("TEXT_MUTED"))
+            t1.append("  ·  ", style=self._c("TEXT_MUTED"))
+            t1.append(self._mode_name(), style=self._c("ACCENT"))
+            fb = (getattr(self, "_footer_left", "") or "").strip()
+            if fb and fb != "就绪":
+                t1.append("  ·  ", style=self._c("TEXT_MUTED"))
+                t1.append(_clip(fb, max(12, w - 30)), style=self._c("ACCENT2"))
             l1.update(t1)
 
             # ── L2 ──
@@ -2633,13 +3366,26 @@ if TEXTUAL_AVAILABLE:
                 cwd = self.bridge.cwd()
             except Exception:
                 cwd = getattr(self, "_footer_left", "~") or "~"
-            t2 = Text()
-            t2.append("cwd ", style=_Theme.TEXT_MUTED)
-            t2.append(cwd, style=_Theme.TEXT_DIM)
             think = self._thinking_footer_text()
+            # 快捷键提示优先保证完整显示，cwd 只给剩余宽度（从左侧截断保留目录名）
+            if w >= 140:
+                hint = "F9 快捷键 · Alt+T 主题 · Ctrl+P 命令 · F2 模型 · F6 右栏 · Esc 取消"
+            elif w >= 104:
+                hint = "F9 快捷键 · Alt+T 主题 · Ctrl+P 命令 · F6 右栏"
+            else:
+                hint = "F9 教程 · Alt+T 主题"
+            tail = ("  ·  " + think.strip()) if think else ""
+            tail += "  ·  " + hint
+            room = max(8, w - _w("cwd ") - _w(tail) - 4)
+            show_cwd = cwd if _w(cwd) <= room else ("…" + cwd[-max(1, room - 1):])
+            t2 = Text()
+            t2.append("cwd ", style=self._c("TEXT_MUTED"))
+            t2.append(show_cwd, style=self._c("TEXT_DIM"))
             if think:
-                t2.append("  ·  ", style=_Theme.BORDER)
-                t2.append(think.strip(), style=_Theme.ACCENT2)
+                t2.append("  ·  ", style=self._c("TEXT_MUTED"))
+                t2.append(think.strip(), style=self._c("ACCENT2"))
+            t2.append("  ·  ", style=self._c("TEXT_MUTED"))
+            t2.append(hint, style=self._c("ACCENT2"))
             l2.update(t2)
 
 
@@ -2682,7 +3428,7 @@ if TEXTUAL_AVAILABLE:
                 return f" | {used} tok"
             return ""
 
-        # ── 消息追加（opencode 式 role 标记：❯ 用户 / ● Lix / ⚙ 工具）──
+        # ── 消息追加（opencode 式 role 标记：❯ 用户 / ● Lix / ◈ 工具）──
 
         def _append(self, widget):
             scroll = self.query_one("#chat-scroll")
@@ -2723,8 +3469,8 @@ if TEXTUAL_AVAILABLE:
             try:
                 from rich.text import Text
                 t = Text()
-                t.append("> ", style=_Theme.USER)
-                t.append(str(text), style=_Theme.TEXT)
+                t.append("> ", style=self._c("USER"))
+                t.append(str(text), style=self._c("TEXT"))
                 self._append(Static(t, classes="msg-user-box", markup=False))
             except Exception:
                 self._append(Static(f"> {text}", classes="msg-user-box", markup=False))
@@ -2744,14 +3490,14 @@ if TEXTUAL_AVAILABLE:
                     if not part.strip():
                         continue
                     if i % 3 == 0:
-                        md = Markdown(part, code_theme="monokai", hyperlinks=False)
+                        md = Markdown(part, code_theme=self._code_theme(), hyperlinks=False)
                         self._append(MessageBubble(md, classes="md-body"))
                     elif i % 3 == 2:
                         lang = parts[i - 1] if i > 1 else ""
-                        syntax = Syntax(part, lang or "text", theme="monokai",
+                        syntax = Syntax(part, lang or "text", theme=self._code_theme(),
                                         line_numbers=True, word_wrap=True)
                         panel = Panel(syntax, title=lang or "code",
-                                      border_style=f"dim {_Theme.BORDER}",
+                                      border_style=f"dim {self._c('BORDER')}",
                                       box=ROUNDED, padding=(0, 1))
                         self._append(MessageBubble(panel, classes="code-block"))
             except Exception:
@@ -2769,10 +3515,10 @@ if TEXTUAL_AVAILABLE:
                     code = parts[i]
                     lang = parts[i-1] if i > 1 else ""
                     try:
-                        syntax = Syntax(code, lang or "python", theme="monokai",
+                        syntax = Syntax(code, lang or "python", theme=self._code_theme(),
                                         line_numbers=True, word_wrap=True)
                         panel = Panel(syntax, title=lang or "code",
-                                      border_style=f"dim {_Theme.BORDER}",
+                                      border_style=f"dim {self._c('BORDER')}",
                                       box=ROUNDED, padding=(0, 1))
                         widget = MessageBubble(panel, classes="code-block")
                         self._append(widget)
@@ -2792,10 +3538,10 @@ if TEXTUAL_AVAILABLE:
             mark = "✓" if ok else "✗"
             cls = "tool-row" if ok else "msg-tool-err"
             if self._tool_folded:
-                self._add(f"  ⚙ {name}  {mark}", cls)
+                self._add(f"  ◈ {name}  {mark}", cls)
                 return
             summary = str(args or "").strip().replace("\n", " ")[:50]
-            self._add(f"  ⚙ {name}  {summary}  {mark}", cls)
+            self._add(f"  ◈ {name}  {summary}  {mark}", cls)
             for ln in str(args or "").split('\n')[:6]:
                 self._add(f"    {ln}", "tool-detail")
 
@@ -3127,35 +3873,44 @@ if TEXTUAL_AVAILABLE:
             return [it for _, it in scored[:40]]
 
         def _file_items(self, frag: str):
-            """@文件候选：(文件名, 相对路径)"""
+            """@文件候选：(文件名, 相对路径)。全目录扫描预算内按文件名/路径匹配度排序，不再前 60 名截断。"""
             try:
                 import os as _os
                 root = self.bridge.cwd() or _os.getcwd()
             except Exception:
                 return []
             skip = {'.git', 'node_modules', '__pycache__', '.venv', 'venv',
-                    'dist', 'build', '.tui_snapshots'}
-            out = []
-            f = (frag or "").replace('\\', '/').lower()
+                    'dist', 'build', '.tui_snapshots', '.idea', '.pytest_cache'}
+            scored = []
+            f = (frag or "").strip().replace('\\', '/').lower()
+            scanned = 0
             try:
                 for dirpath, dirnames, filenames in _os.walk(root):
-                    dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith('.')]
-                    depth = dirpath[len(root):].count(_os.sep)
-                    if depth >= 3:
-                        dirnames[:] = []
-                    for fn in filenames:
-                        rel = _os.path.relpath(_os.path.join(dirpath, fn), root).replace('\\', '/')
-                        if f and f not in rel.lower():
+                    dirnames[:] = sorted(d for d in dirnames if d not in skip and not d.startswith('.'))
+                    for fn in sorted(filenames):
+                        if fn.startswith('.'):
                             continue
-                        out.append((fn, rel))
-                        if len(out) >= 60:
+                        scanned += 1
+                        rel = _os.path.relpath(_os.path.join(dirpath, fn), root).replace('\\', '/')
+                        if f:
+                            s_fn = _fuzzy_score(f, fn.lower())
+                            s_rel = _fuzzy_score(f, rel.lower())
+                            if s_fn <= 0 and s_rel <= 0:
+                                continue
+                            # 文件名直接子串命中优先于纯路径命中
+                            bonus = 500 if f in fn.lower() else 0
+                            score = max(s_fn + 200, s_rel) + bonus
+                        else:
+                            score = 0
+                        scored.append((score, len(rel), (fn, rel)))
+                        if scanned >= 15000:
                             break
-                    if len(out) >= 60:
+                    if scanned >= 15000:
                         break
             except Exception:
                 return []
-            out.sort(key=lambda x: (len(x[1]), x[1]))
-            return out[:40]
+            scored.sort(key=lambda x: (-x[0], x[1], x[2][1]))
+            return [it for _, _, it in scored[:40]]
 
         def action_complete_slash(self):
             """Tab：接受菜单当前选中项（无菜单时退回旧的前缀补全）"""
@@ -3291,6 +4046,7 @@ if TEXTUAL_AVAILABLE:
         _cmd_docs = {
             # ── 常用 ──
             'help': '帮助：列出全部命令、快捷键、Vim 键位与斜杠用法',
+            'keys': '快捷键速查：弹出可视化快捷键教程（等同 F9 / Ctrl+G）',
             'clear': '清空当前对话区（保留会话记录，随时可恢复）',
             'cls': '清空当前对话区（同 /clear）',
             'model': '模型管理：无参选模型 · add 新增 · rm 删除 · test 测速',
@@ -3298,6 +4054,8 @@ if TEXTUAL_AVAILABLE:
             'think': '思考挡位：查看当前 · /think high 切挡位 · 自定义标签',
             'plan': '进入 PLAN 模式：只规划不执行，批准后用 /build 落地',
             'build': '批准 PLAN 并开始执行（需先有已批准的计划）',
+            'persistent': '持续模式开关（Codex Persistent 同款）：未验证完成自动续跑，超预算硬停',
+            'goal': '设定持续目标并立即开工：到完成验证或预算上限才停',
             'chat': '工作区：列出 / 切换 / 新建（切换后文件树与会话跟随）',
             'sessions': '列出全部历史会话（可 /resume <ID> 恢复某一条）',
             'session': '会话操作：/session list 列出 · /session rm <ID> 删除',
@@ -3335,6 +4093,8 @@ if TEXTUAL_AVAILABLE:
         _cmd_usage = {
             'model': '用法：/model  |  /model add  |  /model rm  |  /model test',
             'think': '用法：/think  |  /think high  |  /think 死磕=max',
+            'persistent': '用法：/persistent（弹窗选预算） | /persistent 2h | /persistent off | /persistent status',
+            'goal': '用法：/goal [30m|2h|token=50w] <目标与验收条件>  |  /goal clear',
             'diff': '用法：/diff  |  /diff popup  |  /diff inline  |  /diff off',
             'resume': '用法：/resume <会话名或ID>',
             'export': '用法：/export file  |  /export clipboard',
@@ -3854,6 +4614,7 @@ if TEXTUAL_AVAILABLE:
             """命令名 -> handler(args)（供面板与 _handle_command 共用；统一收一个可选 args）"""
             return {
                 'help': lambda a="": self._show_help(),
+                'keys': lambda a="": self.action_show_keys(),
                 'quit': lambda a="": self.exit(),
                 'q': lambda a="": self.exit(),
                 'exit': lambda a="": self.exit(),
@@ -3879,6 +4640,8 @@ if TEXTUAL_AVAILABLE:
                 'manual': lambda a="": self._handle_manual(a),
                 'plan': lambda a="": self._tui_plan(a),
                 'build': lambda a="": self._tui_build(),
+                'persistent': lambda a="": self._tui_persistent(a),
+                'goal': lambda a="": self._tui_goal(a),
                 'chat': lambda a="": self._tui_chat(a),
                 'sessions': lambda a="": self._tui_sessions(),
                 'session': lambda a="": self._tui_session(a),
@@ -3893,6 +4656,85 @@ if TEXTUAL_AVAILABLE:
                 'gui': lambda a="": self._tui_gui(a),
                 'remote': lambda a="": self._forward_to_cli(f"/remote {a}".rstrip()),
             }
+
+        def _tui_persistent(self, args: str):
+            """/persistent [off|status|预算]：TUI 下用命令面板弹预算选择卡，避免 ModalScreen 剪枝问题。"""
+            args = (args or "").strip()
+            if args:
+                # 显式参数（off/status/30m/1h 等）不弹窗直接生效；off 在生成中也可立即关掉后续续跑
+                try:
+                    self.cli.handle_persistent_slash(args)
+                except Exception as e:
+                    self._error(f"持续模式设置失败: {e}")
+                self.call_after_refresh(self._update_sidebar)
+                self.call_after_refresh(self._update_header)
+                return
+            self._open_persistent_budget_picker(goal_text="")
+
+        def _open_persistent_budget_picker(self, goal_text=""):
+            """打开预算选择面板；goal_text 非空时选完预算立即作为 /goal 任务开工。"""
+            pal = self.query_one(CommandPalette)
+            active = False
+            try:
+                active = bool(self.cli._get_persistent().is_running())
+            except Exception:
+                pass
+            presets = [
+                ("30 分钟", "适合明确的小任务：改完跑测试，通过即停", "30m"),
+                ("1 小时", "适合单模块修复 / 中小型改造", "1h"),
+                ("2 小时（推荐默认）", "与非交互 headless 默认预算一致", "2h"),
+                ("4 小时", "适合多阶段迁移 / 大型重构", "4h"),
+                ("8 小时", "适合超长链路任务，token 消耗可能较大", "8h"),
+            ]
+            items = []
+            if active and not goal_text:
+                items.append(("关闭持续模式", "立即停止自动续跑（之后回到普通对话）", "persistent", "off"))
+            for label, desc, spec in presets:
+                items.append((label, desc, "persistent", spec))
+
+            def _on_pick(pick):
+                if not pick:
+                    return
+                spec = str(pick[3])
+                try:
+                    if goal_text:
+                        self._user_msg(goal_text)
+                        self._forward_to_cli(f"/goal {spec} {goal_text}")
+                    else:
+                        self.cli.handle_persistent_slash(spec)
+                        self.call_after_refresh(self._update_sidebar)
+                        self.call_after_refresh(self._update_header)
+                except Exception as e:
+                    self._error(f"持续模式启动失败: {e}")
+
+            title = "持续目标 · 选择本次预算" if goal_text else ("持续模式已开启 · 重选预算或关闭" if active else "开启持续模式 · 选择本次预算")
+            pal.open(items, _on_pick, title=title,
+                     hint="↑↓ 选择   Enter 确认   Esc 取消   （自定义预算可直接输 /persistent 45m 或 /goal 45m <目标>）",
+                     placeholder="选择时长，或搜索 30 / 2h …")
+
+        def _tui_goal(self, args: str):
+            """/goal [预算] <目标>：设定持续目标并立即推进到验证完成或预算耗尽。"""
+            args = (args or "").strip()
+            if not args or args.lower() in ("clear", "off", "stop", "done", "complete", "取消", "清除"):
+                self._forward_to_cli(f"/goal {args}".rstrip())
+                return
+            if args.lower() == "status":
+                self._system(self.cli._get_persistent().summary_text())
+                return
+            if self.is_generating:
+                self._error("当前正在生成中，请先按 Esc 取消或等本轮结束再启动新目标")
+                return
+            try:
+                from .persistent_mode import parse_budget_spec
+                b, tok, goal_text = parse_budget_spec(args)
+            except Exception:
+                b, tok, goal_text = None, 0, args
+            if b is not None:
+                goal_text = goal_text or args
+                self._user_msg(goal_text)
+                self._forward_to_cli(f"/goal {args}")
+            else:
+                self._open_persistent_budget_picker(goal_text=args)
 
         def _tui_gui(self, args: str):
             """/gui —— TUI 下的桌面 computer use（UIA/像素/系统级，仅 Windows）。"""
@@ -4062,12 +4904,12 @@ if TEXTUAL_AVAILABLE:
             key–value 表（/about、/status）用空格分隔，跟 iflow 一致。"""
             from rich.panel import Panel
             from rich.table import Table
-            key_style = key_style or _Theme.ACCENT
+            key_style = key_style or self._c("ACCENT")
 
             grid = Table.grid(padding=(0, 0))
             grid.add_column(style=key_style, no_wrap=True)
-            grid.add_column(style=_Theme.BORDER, no_wrap=True)
-            grid.add_column(style=_Theme.TEXT, no_wrap=True)
+            grid.add_column(style=self._c("BORDER"), no_wrap=True)
+            grid.add_column(style=self._c("TEXT"), no_wrap=True)
             for name, desc in rows:
                 grid.add_row("  " + name, (sep if desc else ""), desc)
 
@@ -4075,7 +4917,7 @@ if TEXTUAL_AVAILABLE:
                 grid,
                 title=f" {title} ",
                 title_align="left",
-                border_style=_Theme.BORDER,
+                border_style=self._c("BORDER"),
                 padding=(0, 1),
                 expand=True,
             )
@@ -4088,10 +4930,13 @@ if TEXTUAL_AVAILABLE:
             """帮助：分节卡片（命令 / 快捷键 / Vim / 斜杠与 @），不再堆成一坨"""
             command_rows = [
                 ("/help", "帮助（分节卡片）"),
+                ("/keys", "快捷键速查浮层（同 F9 / Ctrl+G）"),
                 ("/model", "模型：切换 / 添加 / 测连 / 删除"),
                 ("/think", "思考挡位：查看 / 切换 / 自定义标签"),
                 ("/plan", "模式：智能 / YOLO / 计划"),
                 ("/build", "批准 PLAN 并开始执行"),
+                ("/persistent", "持续模式开关：选预算后持续推进，未完成不停"),
+                ("/goal", "持续目标：/goal [2h] <目标> 开工，/goal clear 清除"),
                 ("/diff", "Diff 显示方式"),
                 ("/gui", "桌面 computer use：状态 / 截图 / 点击"),
                 ("/remote", "手机端桥接：bridge <token> / start / status / stop"),
@@ -4121,6 +4966,9 @@ if TEXTUAL_AVAILABLE:
                 ("/quit", "退出"),
             ]
             key_rows = [
+                ("F9 / Ctrl+G", "快捷键速查浮层（输入框内可用）"),
+                ("Alt+T / F5", "换主题（输入框内直接生效；t 仅输入框外可用）"),
+                ("F6", "右栏开关（宽窗停靠列 / 窄窗浮层抽屉）"),
                 ("Ctrl+P", "命令面板"),
                 ("F2", "换模型"),
                 ("F3", "历史输入"),
@@ -4131,6 +4979,7 @@ if TEXTUAL_AVAILABLE:
                 ("Ctrl+N", "新对话"),
                 ("Ctrl+L", "清屏"),
                 ("F1", "侧栏"),
+                ("Ctrl+Space", "输入框与聊天区切换焦点"),
                 ("Esc", "取消 / 关闭"),
                 ("Shift+Enter", "换行"),
                 ("Enter", "发送"),
@@ -4152,10 +5001,10 @@ if TEXTUAL_AVAILABLE:
                 ("Esc", "进入普通模式"),
             ]
             for title, rows, style in (
-                ("命令", command_rows, _Theme.ACCENT),
-                ("输入", input_rows, _Theme.ACCENT2),
-                ("快捷键", key_rows, _Theme.ACCENT2),
-                ("Vim 输入（默认开）", vim_rows, _Theme.SUCCESS),
+                ("命令", command_rows, self._c("ACCENT")),
+                ("输入", input_rows, self._c("ACCENT2")),
+                ("快捷键", key_rows, self._c("ACCENT2")),
+                ("Vim 输入（默认开）", vim_rows, self._c("SUCCESS")),
             ):
                 self._add_renderable(self._card(title, rows, style))
             self._system("提示：设置类命令（/model /plan /vim /sound /diff）敲下去会直接打开面板")
@@ -4353,8 +5202,8 @@ if TEXTUAL_AVAILABLE:
                 step = total
 
             body = Text()
-            body.append(f" 第 {step} 步，共 {total} 步  ", style=_Theme.TEXT)
-            body.append("●" * step + "○" * max(0, total - step) + "\n\n", style=_Theme.ACCENT)
+            body.append(f" 第 {step} 步，共 {total} 步  ", style=self._c("TEXT"))
+            body.append("●" * step + "○" * max(0, total - step) + "\n\n", style=self._c("ACCENT"))
 
             # 已填字段摘要（键对齐）
             labels = {"protocol": "协议", "base_url": "地址", "api_key": "密钥",
@@ -4371,35 +5220,35 @@ if TEXTUAL_AVAILABLE:
                         shown = "已填写"
                     else:
                         shown = v if v != "" else "（空）"
-                    body.append(" " + k.ljust(width) + "  ", style=_Theme.BORDER)
-                    body.append(str(shown) + "\n", style=_Theme.TEXT)
+                    body.append(" " + k.ljust(width) + "  ", style=self._c("BORDER"))
+                    body.append(str(shown) + "\n", style=self._c("TEXT"))
                 body.append("\n")
 
             if i == "protocol":
                 body.append(" 上游是哪种线缆格式？（输入编号，回车默认 1）\n\n",
-                            style=f"bold {_Theme.ACCENT}")
+                            style=self._c("ACCENT"))
                 for n, (_key, name, desc) in enumerate(self.WIZ_PROTOCOLS, 1):
-                    body.append(f"  {n}. {name}\n", style=_Theme.BORDER)
-                    body.append(f"     {desc}\n", style=_Theme.TEXT_MUTED)
-                body.append("\n 输入 cancel 取消", style=_Theme.BORDER)
+                    body.append(f"  {n}. {name}\n", style=self._c("BORDER"))
+                    body.append(f"     {desc}\n", style=self._c("TEXT_MUTED"))
+                body.append("\n 输入 cancel 取消", style=self._c("BORDER"))
             elif isinstance(i, int) and i < len(self.WIZ_FIELDS):
                 key, label, _default = self.WIZ_FIELDS[i]
-                body.append(" " + label + "\n", style=f"bold {_Theme.ACCENT}")
-                body.append(" " + self._WIZ_HINTS.get(key, "") + "\n", style=_Theme.BORDER)
-                body.append("\n 回车确认 · 输入 cancel 取消", style=_Theme.BORDER)
+                body.append(" " + label + "\n", style=self._c("ACCENT"))
+                body.append(" " + self._WIZ_HINTS.get(key, "") + "\n", style=self._c("BORDER"))
+                body.append("\n 回车确认 · 输入 cancel 取消", style=self._c("BORDER"))
             elif i == "advanced":
                 d = self._WIZ_ADV_DEFAULT
-                body.append(" 高级项（直接回车全部用默认值）\n\n", style=f"bold {_Theme.ACCENT}")
-                body.append(f"  上下文      {format_context_k(d['max_input'])}\n", style=_Theme.TEXT)
-                body.append(f"  最大输出    {d['max_output']} token\n", style=_Theme.TEXT)
-                body.append("  多模态      关（图/视/音都不开）\n", style=_Theme.TEXT)
-                body.append("  思考        关\n\n", style=_Theme.TEXT)
-                body.append(" 要改就输入，空格分隔：上下文K  最大输出  能力\n", style=_Theme.BORDER)
-                body.append(" 例：128 4096 图思\n", style=_Theme.TEXT_MUTED)
-                body.append(" 例：256 8192 图视音", style=_Theme.TEXT_MUTED)
+                body.append(" 高级项（直接回车全部用默认值）\n\n", style=self._c("ACCENT"))
+                body.append(f"  上下文      {format_context_k(d['max_input'])}\n", style=self._c("TEXT"))
+                body.append(f"  最大输出    {d['max_output']} token\n", style=self._c("TEXT"))
+                body.append("  多模态      关（图/视/音都不开）\n", style=self._c("TEXT"))
+                body.append("  思考        关\n\n", style=self._c("TEXT"))
+                body.append(" 要改就输入，空格分隔：上下文K  最大输出  能力\n", style=self._c("BORDER"))
+                body.append(" 例：128 4096 图思\n", style=self._c("TEXT_MUTED"))
+                body.append(" 例：256 8192 图视音", style=self._c("TEXT_MUTED"))
             elif i == "levels":
                 body.append(" 思考挡位（第一个作为默认；回车用 low/medium/high）\n\n",
-                            style=f"bold {_Theme.ACCENT}")
+                            style=self._c("ACCENT"))
                 chosen = set(data.get("thinking_levels") or [])
                 try:
                     from .model_registry import THINKING_LEVEL_NOTES as _notes
@@ -4407,24 +5256,24 @@ if TEXTUAL_AVAILABLE:
                     _notes = {}
                 for n, lv in enumerate(self.THINKING_CANDIDATES, 1):
                     mark = "●" if lv in chosen else "○"
-                    body.append(f"  {n}. {lv:<9}", style=_Theme.BORDER)
-                    body.append(mark, style=_Theme.SUCCESS if lv in chosen else _Theme.TEXT_MUTED)
+                    body.append(f"  {n}. {lv:<9}", style=self._c("BORDER"))
+                    body.append(mark, style=self._c("SUCCESS") if lv in chosen else self._c("TEXT_MUTED"))
                     note = _notes.get(lv)
                     if note:
-                        body.append(f"  {note}", style=_Theme.TEXT_MUTED)
+                        body.append(f"  {note}", style=self._c("TEXT_MUTED"))
                     body.append("\n")
                 body.append("\n 输入编号（如 3,4,5）或挡位名（low,high）；回车用 low/medium/high\n",
-                            style=_Theme.BORDER)
+                            style=self._c("BORDER"))
                 body.append(" 自定义标签：省=low 死磕=max（等号右边是要下发的档位名）\n",
-                            style=_Theme.TEXT_MUTED)
-                body.append(" 不下发思考字段：off", style=_Theme.TEXT_MUTED)
+                            style=self._c("TEXT_MUTED"))
+                body.append(" 不下发思考字段：off", style=self._c("TEXT_MUTED"))
             elif i == "testing":
-                body.append(" 正在测试连接…\n", style=_Theme.ACCENT)
+                body.append(" 正在测试连接…\n", style=self._c("ACCENT"))
             elif i == "confirm":
-                body.append(" 测连完成，见下方结果\n", style=_Theme.BORDER)
+                body.append(" 测连完成，见下方结果\n", style=self._c("BORDER"))
 
             return Panel(body, title=" 添加模型 ", title_align="left",
-                         border_style=_Theme.BORDER, padding=(0, 1), expand=True)
+                         border_style=self._c("BORDER"), padding=(0, 1), expand=True)
 
         def _wiz_prompt(self):
             """刷新那张卡片（同一张卡原地更新，不堆消息）"""
@@ -4738,7 +5587,7 @@ if TEXTUAL_AVAILABLE:
                 self._system("没有已加载的工具")
                 return
             rows = [(t.get('name', '?'), (t.get('description', '') or '')[:46]) for t in tools]
-            self._add_renderable(self._card(f"工具（{len(tools)}）", rows, _Theme.ACCENT2))
+            self._add_renderable(self._card(f"工具（{len(tools)}）", rows, self._c("ACCENT2")))
 
         def _show_status(self):
             models, current = self._model_registry()
@@ -4750,7 +5599,7 @@ if TEXTUAL_AVAILABLE:
                 ("模式", self._mode_name()),
                 ("工作目录", self.bridge.cwd()),
             ]
-            self._add_renderable(self._card("系统状态", rows, _Theme.ACCENT, sep="  "))
+            self._add_renderable(self._card("系统状态", rows, self._c("ACCENT"), sep="  "))
 
         # ── iflow 同款信息类命令（带参数 → 卡片）──
 
@@ -4774,7 +5623,7 @@ if TEXTUAL_AVAILABLE:
                 ("工作目录", self.bridge.cwd()),
                 ("模式", self._mode_name()),
             ]
-            self._add_renderable(self._card("关于 Lix CLI", rows, _Theme.ACCENT, sep="  "))
+            self._add_renderable(self._card("关于 Lix CLI", rows, self._c("ACCENT"), sep="  "))
 
         def _stats_cmd(self, args):
             """/stats [model|tools] —— 会话内用量统计"""
@@ -4794,11 +5643,11 @@ if TEXTUAL_AVAILABLE:
             if which in ("", "tools"):
                 tools = self.bridge.tools()
                 rows.append(("已加载工具", f"{len(tools)} 个"))
-                rows.append(("工具调用", "见对话区的 ⚙ 行"))
+                rows.append(("工具调用", "见对话区的 ◈ 行"))
             if not rows:
                 self._error("用法: /stats [model|tools]")
                 return
-            self._add_renderable(self._card("会话统计", rows, _Theme.ACCENT2, sep="  "))
+            self._add_renderable(self._card("会话统计", rows, self._c("ACCENT2"), sep="  "))
 
         def _agents_cmd(self, args):
             """/agents —— 列出已加载的子代理"""
@@ -4813,7 +5662,7 @@ if TEXTUAL_AVAILABLE:
                 return
             rows = [(getattr(d, "name", "?"), (getattr(d, "description", "") or "")[:50])
                     for d in defs]
-            self._add_renderable(self._card(f"子代理（{len(rows)}）", rows, _Theme.SUCCESS))
+            self._add_renderable(self._card(f"子代理（{len(rows)}）", rows, self._c("SUCCESS")))
 
         def _mcp_cmd(self, args):
             """/mcp —— 列出 MCP 服务器与桥接的工具"""
@@ -4831,7 +5680,7 @@ if TEXTUAL_AVAILABLE:
                 name = t.get("name", "?") if isinstance(t, dict) else str(t)
                 desc = (t.get("description", "") or "")[:46] if isinstance(t, dict) else ""
                 rows.append((name, desc))
-            self._add_renderable(self._card(f"MCP 工具（{len(rows)}）", rows, _Theme.ACCENT2))
+            self._add_renderable(self._card(f"MCP 工具（{len(rows)}）", rows, self._c("ACCENT2")))
 
         def _skills_cmd(self, args):
             """/skills —— 列出已加载的技能（来自技能目录的产物）"""
@@ -4844,7 +5693,7 @@ if TEXTUAL_AVAILABLE:
             if not names:
                 self._system("没有已加载的技能（把 SKILL.md 放进 skills/ 目录）")
                 return
-            self._add_renderable(self._card(f"技能（{len(names)}）", names, _Theme.SUCCESS))
+            self._add_renderable(self._card(f"技能（{len(names)}）", names, self._c("SUCCESS")))
 
         def _memory_cmd(self, args):
             """/memory [show|add <文本>|list]"""
@@ -4866,7 +5715,7 @@ if TEXTUAL_AVAILABLE:
                     self._system("记忆为空。用 /memory add <文本> 写入")
                     return
                 rows = [(ln.strip()[:60], "") for ln in text.splitlines() if ln.strip()][:20]
-                self._add_renderable(self._card("记忆（MEMORY.md 前 20 行）", rows, _Theme.ACCENT))
+                self._add_renderable(self._card("记忆（MEMORY.md 前 20 行）", rows, self._c("ACCENT")))
                 return
             if sub == "add":
                 if not rest:
@@ -4888,7 +5737,7 @@ if TEXTUAL_AVAILABLE:
                 if not files:
                     self._system("记忆目录为空")
                     return
-                self._add_renderable(self._card("记忆文件", [(f, "") for f in files], _Theme.ACCENT2))
+                self._add_renderable(self._card("记忆文件", [(f, "") for f in files], self._c("ACCENT2")))
                 return
             self._error("用法：/memory [show|add <文本>|list]")
 
@@ -4907,7 +5756,7 @@ if TEXTUAL_AVAILABLE:
                 ("路径", p),
                 ("状态", "存在" if exists else "尚未生成"),
                 ("大小", size),
-            ], _Theme.ACCENT2, sep="  "))
+            ], self._c("ACCENT2"), sep="  "))
 
         def _copy_cmd(self, args):
             """/copy —— 复制最近一条 AI 回复到剪贴板"""
@@ -5028,14 +5877,14 @@ if TEXTUAL_AVAILABLE:
             except Exception:
                 pass
             if args:
-                self._system(f"📋 已进入 PLAN 模式，正在只读调研: {args}")
+                self._system(f"[PLAN] 已进入 PLAN 模式，正在只读调研: {args}")
                 self._user_msg(f"/plan {args}")
                 self._show_thinking()
                 self.is_generating = True
                 self._update_status("思考中 (PLAN)...")
                 self.run_worker(self._generate(args), exclusive=True)
             else:
-                self._system("📋 已进入 PLAN 模式。描述任务，AI 将只做只读调研并给出实施计划；/build 批准执行，/plan off 取消。")
+                self._system("[PLAN] 已进入 PLAN 模式。描述任务，AI 将只做只读调研并给出实施计划；/build 批准执行，/plan off 取消。")
 
         def _tui_build(self):
             if not self.bridge.plan_mode() and not self.bridge.current_plan().strip():
@@ -5166,7 +6015,7 @@ if TEXTUAL_AVAILABLE:
                 pass
             self._update_sidebar()
             self._update_header()
-            self._update_status("📋 PLAN" if on else "就绪")
+            self._update_status("[PLAN] PLAN" if on else "就绪")
 
         def _sync_plan(self):
             """从 cli 同步 plan 状态到 TUI 反应变量。"""
@@ -5436,18 +6285,18 @@ if TEXTUAL_AVAILABLE:
             if "[/]" in msg or "[/ " in msg:
                 if self._add_markup(msg):
                     return
-            if '✅' in msg or 'OK 工具' in msg:
-                self._add(f"  {msg}" if not self._tool_folded else f"  ⚙ ✓", "msg-tool-ok")
-            elif '❌' in msg or 'X 工具' in msg or '错误' in msg:
-                self._add(f"  {msg}" if not self._tool_folded else f"  ⚙ ✗", "msg-tool-err")
-            elif '🤖' in msg:
+            if '\u2705' in msg or 'OK 工具' in msg:
+                self._add(f"  {msg}" if not self._tool_folded else f"  ◈ ✓", "msg-tool-ok")
+            elif '\u274c' in msg or 'X 工具' in msg or '错误' in msg:
+                self._add(f"  {msg}" if not self._tool_folded else f"  ◈ ✗", "msg-tool-err")
+            elif '\U0001f916' in msg:
                 # 流式已经把内容贴出来了：撤掉实时气泡，交给正式渲染（带 markdown/代码块）
                 if getattr(self, "_stream_widget", None) is not None:
                     w = self._stream_widget
                     self._stream_widget = None
                     self._stream_buf = ""
                     self._safe_unmount(w, "rm-stream")
-                self._ai_msg(msg.replace('🤖', '', 1).replace('(续)', '', 1).strip())
+                self._ai_msg(msg.replace('\U0001f916', '', 1).replace('(续)', '', 1).strip())
             elif '工具' in msg and ('调用' in msg or '执行' in msg):
                 if self._tool_folded:
                     return  # 折叠模式下吞掉工具流水行，只留结果标记
@@ -5474,14 +6323,10 @@ if TEXTUAL_AVAILABLE:
             self._system("已开始新对话")
 
         def action_toggle_sidebar(self):
-            """侧栏默认隐藏（iflow 单列布局），F1 显式呼出/收起。"""
-            sidebar = self.query_one("#sidebar")
-            if sidebar.has_class("visible"):
-                sidebar.remove_class("visible")
-                self.sidebar_visible = False
-            else:
-                sidebar.add_class("visible")
-                self.sidebar_visible = True
+            """F1 呼出/收起左栏：宽屏切显隐，W<80 切浮层抽屉。"""
+            self.sidebar_visible = not self.sidebar_visible
+            self._apply_responsive()
+            if self.sidebar_visible:
                 self._update_sidebar()
 
         def action_toggle_plan(self):
@@ -5553,8 +6398,20 @@ if TEXTUAL_AVAILABLE:
             self._leader_pending = True
             self._update_status("ctrl+x: n新会话 c压缩 x导出 q退出 m模型 l会话 ?帮助 esc取消")
 
+        def _keys_overlay_open(self) -> bool:
+            try:
+                return bool(self.query_one("#keys-overlay").display)
+            except Exception:
+                return False
+
         def on_key(self, event):
             """chat 区聚焦时的 chord 键处理（输入框聚焦路径在 VimSendTextArea._on_key）"""
+            if self._keys_overlay_open():
+                event.prevent_default()
+                event.stop()
+                if event.key in ("escape", "enter", "space", "f9", "ctrl+g", "q"):
+                    self.action_show_keys()
+                return
             if self._leader_pending:
                 event.prevent_default()
                 event.stop()
@@ -5667,6 +6524,7 @@ if TEXTUAL_AVAILABLE:
             if not getattr(ta, "vim_enabled", False):
                 hint.update("  回车发送 | Shift+回车换行 | Ctrl+L 清屏 | F1 侧栏 | Ctrl+P 面板 | Ctrl+O PLAN")
                 return
+            # vim 分支末尾附带快捷键提示（虽当前 height:0 隐藏，保持文案正确）
             mode = getattr(getattr(ta, "vim", None), "mode", "INSERT")
             tag = "-- INSERT --" if mode == "INSERT" else "-- NORMAL --"
             hint.update(f"  {tag}  │  Esc 切模式  │  i插入 a追加 o换行  hjkl移动  dd删行 x删字  u撤销")

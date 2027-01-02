@@ -4,6 +4,17 @@
 
 ---
 
+## v9.6.1 (2027-01-02) — 补齐 TUI 三主题与极简/持续模式
+
+- **修复 v9.6.0 漏提交**：v9.6.0 发版时仅收口 Lix Link 相关文件，导致此前已完成的 TUI 三主题改造、极简模式与持续模式留在工作区未发布；本版全量合入
+- **TUI 三主题**：`obsidian` / `amber` / `paper` 三套语义色板（28 个语义名 + `$faint` / `$border-strong`），`paper` 的 SUCCESS/WARNING 做无障碍修正；移除 emoji 图标，统一用几何符号
+- **极简模式**：新增 `lix_core/minimal_tools.py`，对齐 dsh minimal 的 `bash` / `pwsh` / `str_replace_editor` 三工具与对应安全分级
+- **持续模式**：新增 `lix_core/persistent_mode.py`，交互式先确认预算、非交互默认 2 小时的 Harness 通用持续执行
+- **安全策略补齐**：`lix_link` 的 `start_node` / `stop_node` 显式登记进 `TOOL_POLICY.write_ops` 与 `PLAN_WRITE_RULES`，修复 `test_every_operation_explicitly_classified`
+- **测试**：`test_minimal_mode.py` + `test_persistent_mode.py` + `test_lix_link_client.py` 共 58 passed / 1 skipped；全量 745 passed / 30 skipped（同步修正 `test_model_registry` 对内置 Lix auto 的隔离，消除历史断言遗留）
+
+---
+
 ## v9.6.0 (2027-01-02) — 多端互联 Lix Link（独立内置功能）
 
 - **新增内置多端互联功能 `lix_link`**：Lix CLI 各设备之间经局域网直连或自建中继服务器互联，按设备名 + HMAC-SHA256 挑战应答确认身份，支持任意数量节点（A/B/C/D/E…）扩展，独立于 `lix-apk` 手机桥接体系（不共用端口与代码）

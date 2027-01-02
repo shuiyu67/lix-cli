@@ -22,6 +22,8 @@ def tmp_config():
             "openai": {"api_key": "K0", "base_url": "https://old/v1", "model": "old-model"}
         }},
         "system": {},
+        # 隔离内置的官方免费入口 Lix auto，只测注册表本身的行为
+        "lix_auto": {"hidden": True},
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)

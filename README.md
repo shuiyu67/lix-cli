@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.4.1-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-9.6.1-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10+-green" alt="python">
   <img src="https://img.shields.io/badge/license-MIT-orange" alt="license">
-  <img src="https://img.shields.io/badge/tests-627%20passed-brightgreen" alt="tests">
-  <img src="https://img.shields.io/badge/plugins-19-blueviolet" alt="plugins">
+  <img src="https://img.shields.io/badge/tests-744%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/plugins-20-blueviolet" alt="plugins">
 </p>
 
 ---
